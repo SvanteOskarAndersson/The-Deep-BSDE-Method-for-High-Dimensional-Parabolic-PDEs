@@ -1,0 +1,86 @@
+import numpy as np
+import torch
+
+from payoffs import sample_paths, geo_Z
+
+def make_optimizer(model, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, n_iter = 1000):
+    # two different learning rates for y0 and Z
+    opt = torch.optim.Adam([
+        {"params": [model.y0], "lr": lr_y0},
+        {"params": [model.z0], "lr": lr_z0},
+        {"params": [p for name, p in model.named_parameters() if name not in ("y0", "z0")], "lr": lr_nets},
+    ])
+    sched = torch.optim.lr_scheduler.MultiStepLR(
+        opt, milestones=[int(0.5 * n_iter), int(0.75 * n_iter)], gamma=0.1)
+    return opt, sched
+
+def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, eval_set=None, eval_every=100):
+    """
+    Trains the chosen model with L2 loss for n_iter iterations
+    if eval_set is given, the mean relative Z error is measured every eval_every iterations
+    """
+    loss_history = np.zeros(n_iter)
+    y0_history = np.zeros(n_iter)
+    opt, sched = make_optimizer(model, lr_y0, lr_z0, lr_nets, n_iter=n_iter)
+
+    z0_history = np.zeros((n_iter, cfg.d))
+    z_err_it, z_err = [], []
+
+    for it in range(n_iter):
+        X, dW = sample_paths(cfg, M)
+        y = model(X, dW)
+
+        #l2 loss:
+        loss = torch.mean((y - payoff(X[:, -1, :], cfg.K))**2)
+
+        opt.zero_grad() #clear prev. gradient
+        loss.backward() #compute new gradient
+        opt.step() # update y0, z0 and the weight
+        sched.step()
+
+        loss_history[it] = loss.item()
+        y0_history[it] = model.y0.item()
+        z0_history[it] = model.z0.detach().numpy()
+
+        if eval_set is not None and (it % eval_every == 0 or it == n_iter - 1):
+            z_err_it.append(it)
+            z_err.append(z_error(model, cfg, eval_set)["rel_mean"])
+
+    return {"loss": loss_history, "y0": y0_history, "z0": z0_history,
+            "z_err_it": np.array(z_err_it), "z_err": np.array(z_err)}
+
+def make_eval_set(cfg, M=5000, seed=12345):
+    """
+    builds a fixed test set that all models are evaluated against,
+    with the exact Z of the geometric basket at every time step
+    """
+    state = np.random.get_state()
+    np.random.seed(seed)
+    X, _ = sample_paths(cfg, M)
+    np.random.set_state(state)
+
+    with torch.no_grad():
+        Z_ex = torch.stack([geo_Z(n * cfg.dt, X[:, n, :], cfg) for n in range(cfg.N)], dim=1)
+
+    return {"X": X, "Z_ex": Z_ex}
+
+
+def z_error(model, cfg, eval_set):
+    """
+    relative RMS error of the learned Z against the exact Z at every time step n = 0..N-1
+    (n = 0 is z0), returns the error per step and the mean over all steps
+    """
+    X, Z_ex = eval_set["X"], eval_set["Z_ex"]
+    M = X.shape[0]
+
+    model.eval()
+    with torch.no_grad():
+        Z_net = torch.stack([model.z0.expand(M, -1)] +
+                            [model.z_at(n, X[:, n, :]) for n in range(1, cfg.N)], dim=1)
+    model.train()
+
+    diff2 = ((Z_net - Z_ex) ** 2).sum(-1).mean(0).numpy()
+    ex2 = (Z_ex ** 2).sum(-1).mean(0).numpy()
+    rel = np.sqrt(diff2 / ex2)
+
+    return {"rel": rel, "rel_mean": rel.mean()}
