@@ -1,8 +1,14 @@
 import torch
 from torch import nn
-
+import numpy as np
 
 def subnet(d_in, d_out, width, h, act=nn.ELU, bn=False):
+    """
+    Builds subnets A and B
+    
+    :param act: ReLU for A, ELU for B
+    :param bn: True for A, False for B
+    """
     layers = []
     in_size = d_in
     for _ in range(h):
@@ -16,6 +22,9 @@ def subnet(d_in, d_out, width, h, act=nn.ELU, bn=False):
 
 
 class SubnetC(nn.Module):
+    """
+    builds network C, residual connections needs its own forward function, which is why a separate class is built.
+    """
     def __init__(self, d_in, d_out, width, h):
         super().__init__()
         self.hidden = nn.ModuleList()
@@ -52,6 +61,9 @@ def make_subnet(net_type, d_in, d_out, width, h):
 class Model(nn.Module):
     def __init__(self, cfg, net_type, width, h, g_fn=None):
         super().__init__()
+        self.register_buffer("log_s0", torch.log(torch.tensor(cfg.S0, dtype=torch.float32)))
+        self.mu = cfg.r - cfg.q - 0.5 * cfg.sigma**2
+        self.sigma = cfg.sigma
         self.z0 = torch.nn.Parameter(torch.zeros(cfg.d))
         self.y0 = torch.nn.Parameter(torch.tensor(0.0))
         self.r = cfg.r
@@ -62,9 +74,11 @@ class Model(nn.Module):
         self.nets = nn.ModuleList([make_subnet(net_type, d_in, cfg.d, width, h) for _ in range(cfg.N - 1)])
 
     def z_at(self, step, x_n):
+        t = step * self.dt
+        x_in = (torch.log(x_n) - self.log_s0 - self.mu * t) / (self.sigma * np.sqrt(t))
         if self.g_fn is not None:
-            x_n = torch.cat([x_n, self.g_fn(x_n).unsqueeze(-1)], dim=-1)
-        return self.nets[step - 1](x_n)
+            x_in = torch.cat([x_in, self.g_fn(x_n).unsqueeze(-1)], dim=-1)   # g_fn gets raw prices
+        return self.nets[step - 1](x_in)
 
     def forward(self, X, dW):
         Y = torch.ones(len(X)) * self.y0

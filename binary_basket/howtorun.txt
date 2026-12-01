@@ -1,0 +1,43 @@
+In this folder:
+
+- config.py sets all shared parameters so the code is less error prone
+
+- mc.py contains functions for Monte Carlo: convergence, price and plots
+
+- nets.py contains the networks tested, they correspond to the networks
+  a, b and c in the paper "Machine Learning for semi linear PDEs"
+
+- payoffs.py contains path sampling, payoffs and
+  the exact geometric basket solution
+
+- training.py trains the networks and measures the error of the learned Z
+  against the exact Z of the geometric basket
+
+- run.py : the central program, runs the overview of networks A, B and C
+  or the MC simulation, with instructions specified w. argparse (below)
+
+
+INSTRUCTION on how to run run.py w. argparse (from the binary_basket folder):
+
+in terminal: python run.py PART + args
+
+PART (required):
+mc : Monte Carlo price and convergence for the chosen payoff
+overview : 
+trains A, B and C on the geometric basket and plots
+Z vs G and the errors on Y0 (eq. 35), Z0 (eq. 36) and Z during training
+
+The args:
+--payoff "aon" or "geo" : arithmetic / geometric basket option (used by mc)
+--d : number of assets (int)
+--K : strike (float)
+--n_iter : training iterations (int)
+--h : hidden layers (int)
+
+
+Examples:
+python run.py overview --n_iter 3000
+trains A, B and C for 3000 iterations, saves plots/overview.png
+
+python run.py mc --payoff aon
+MC price of the arithmetic basket option

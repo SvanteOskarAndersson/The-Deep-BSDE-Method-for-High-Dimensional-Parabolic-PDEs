@@ -19,12 +19,6 @@ def g_aon(x, K):
     return B * (B > K).to(x.dtype)
 
 
-def g_con(x, K, Q):
-    # Cash-or-nothing payoff on equally weighted basket
-    B = x.mean(-1)
-    return Q * (B > K).to(x.dtype)
-
-
 def geo_mean(x):
     return torch.exp(torch.log(x).mean(-1))
 
@@ -58,6 +52,13 @@ def geo_price(t, G, cfg):
 
 
 def geo_Z(t, x, cfg):
+    """
+    The exact Z at any x and t
+    
+    :param t: time
+    :param x: x is the price of all d assets at a single time t, for M paths, tensor w. shape (M,d)
+    :param cfg: configs
+    """
     Phi = torch.distributions.Normal(0.0, 1.0).cdf
     phi = lambda z: torch.exp(-0.5 * z**2) / np.sqrt(2 * np.pi)
     sigma_G, q_G = geo_params(cfg)
@@ -69,7 +70,14 @@ def geo_Z(t, x, cfg):
 
 
 def geo_exact_t0(cfg):
+    """
+    returns the exact y0 and Z_0 for the geometric basket option
+    
+    :param cfg: configs
+    """
     x0 = torch.tensor(cfg.S0, dtype=torch.float32).unsqueeze(0)
     y0 = geo_price(0.0, geo_mean(x0), cfg).item()
     z0 = geo_Z(0.0, x0, cfg)[0]
     return y0, z0
+
+
