@@ -33,11 +33,24 @@ The args:
 --K : strike (float)
 --n_iter : training iterations (int)
 --h : hidden layers (int)
+--nets : nets compared in overview, any of A B C vanilla extended shortcut (default A B C)
+--net : net trained in test, one of A B C vanilla extended shortcut (default shortcut)
+
+test :
+trains one net from the arsenal on --payoff and plots Z vs basket, loss,
+Y0 vs reference (exact for geo, MC for aon) and the Z error per step (geo)
+or terminal Y vs payoff (aon), saves plots/test_<net>_<payoff>.png
 
 
 Examples:
 python run.py overview --n_iter 3000
 trains A, B and C for 3000 iterations, saves plots/overview.png
+
+python run.py overview --nets A B C vanilla extended shortcut --n_iter 3000
+compares all six nets in one figure
+
+python run.py test --net shortcut --payoff geo --n_iter 2000
+trains the shortcut merged net on the geometric basket against the exact solution
 
 python run.py mc --payoff aon
 MC price of the arithmetic basket option

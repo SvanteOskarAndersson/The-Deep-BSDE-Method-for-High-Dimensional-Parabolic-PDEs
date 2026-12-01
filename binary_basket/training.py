@@ -49,20 +49,50 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
     return {"loss": loss_history, "y0": y0_history, "z0": z0_history,
             "z_err_it": np.array(z_err_it), "z_err": np.array(z_err)}
 
-def make_eval_set(cfg, M=5000, seed=12345):
-    """
-    builds a fixed test set that all models are evaluated against,
-    with the exact Z of the geometric basket at every time step
-    """
+def sample_fixed(cfg, M, seed):
+    """samples M paths with a fixed seed without disturbing the global numpy RNG"""
     state = np.random.get_state()
     np.random.seed(seed)
-    X, _ = sample_paths(cfg, M)
+    X, dW = sample_paths(cfg, M)
     np.random.set_state(state)
+    return X, dW
 
+
+def make_eval_set(cfg, M=5000, seed=12345, exact=True):
+    """
+    builds a fixed test set that all models are evaluated against,
+    with the exact Z of the geometric basket at every time step (only if exact).
+    dW is kept since the merged nets need the Y path to evaluate Z
+    """
+    X, dW = sample_fixed(cfg, M, seed)
+    Z_ex = None
+    if exact:
+        with torch.no_grad():
+            Z_ex = torch.stack([geo_Z(n * cfg.dt, X[:, n, :], cfg) for n in range(cfg.N)], dim=1)
+
+    return {"X": X, "dW": dW, "Z_ex": Z_ex}
+
+
+def make_means(cfg, payoff, M=10_000, seed=54321):
+    """
+    input normalisation statistics for the merged nets:
+    per asset mean/std of X over paths and time n = 1..N,
+    mean/std of g(X) over the same points (also used to scale Y)
+    """
+    X, _ = sample_fixed(cfg, M, seed)
+    X = X[:, 1:]
+    gs = payoff(X, cfg.K)                     # payoff acts on the last axis -> (M, N)
+    return {"x_mean": X.mean((0, 1)), "x_std": X.std((0, 1)),
+            "g_mean": gs.mean(), "g_std": gs.std()}
+
+
+def z_paths(model, X, dW):
+    """learned Z at every time step n = 0..N-1 along the given paths, shape (M, N, d)"""
+    model.eval()
     with torch.no_grad():
-        Z_ex = torch.stack([geo_Z(n * cfg.dt, X[:, n, :], cfg) for n in range(cfg.N)], dim=1)
-
-    return {"X": X, "Z_ex": Z_ex}
+        _, _, Z = model(X, dW, return_path=True)
+    model.train()
+    return Z
 
 
 def z_error(model, cfg, eval_set):
@@ -70,14 +100,8 @@ def z_error(model, cfg, eval_set):
     relative RMS error of the learned Z against the exact Z at every time step n = 0..N-1
     (n = 0 is z0), returns the error per step and the mean over all steps
     """
-    X, Z_ex = eval_set["X"], eval_set["Z_ex"]
-    M = X.shape[0]
-
-    model.eval()
-    with torch.no_grad():
-        Z_net = torch.stack([model.z0.expand(M, -1)] +
-                            [model.z_at(n, X[:, n, :]) for n in range(1, cfg.N)], dim=1)
-    model.train()
+    Z_net = z_paths(model, eval_set["X"], eval_set["dW"])
+    Z_ex = eval_set["Z_ex"]
 
     diff2 = ((Z_net - Z_ex) ** 2).sum(-1).mean(0).numpy()
     ex2 = (Z_ex ** 2).sum(-1).mean(0).numpy()
