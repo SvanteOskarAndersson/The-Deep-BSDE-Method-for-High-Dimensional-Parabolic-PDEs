@@ -1,9 +1,12 @@
 import argparse
+import time
+from dataclasses import asdict
+from datetime import datetime
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
 
-from config import Config, save_plot
+from config import Config, save_plot, save_json, load_json
 from payoffs import PAYOFFS, geo_exact_t0, geo_mean
 from mc import mc_convergence, plot_mc_convergence, mc_price
 from nets import Model, VanillaMDBSDE, ExtendedMDBSDE, ShortcutMDBSDE
@@ -64,13 +67,14 @@ def run_mc(cfg, payoff_name):
 
 
 def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
-                 steps=(5, 15, 19), eval_every=100):
+                 steps=None, eval_every=100):
     """
     Trains the given nets on the geometric basket with the same seed and plots in one figure
-    top row shows Z (mean over assets) vs G at a few time steps, one panel per net
+    top row shows Z (mean over assets) vs G at a few time steps (default cfg.plot_steps), one panel per net
     bottom row shows relative error on Y0 and relative err. on Z0
     and the mean relative Z error over all time steps.
     """
+    steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS["geo"]
     eval_set = make_eval_set(cfg)
     y0_ref, z0_ref = geo_exact_t0(cfg)
@@ -116,14 +120,17 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
     plt.close(fig)
 
 
-def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=(5, 15, 19), eval_every=100):
+def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every=100,
+             M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, seed=0):
     """
-    Trains a single net from the arsenal on the chosen payoff and plots
-    top left:     Z vs basket at a few steps (with exact Z for geo)
+    Trains a single net from the arsenal on the chosen payoff, saves every statistic and
+    all plot data to results/test_<net>_<payoff>.json and plots it with plot_test:
+    top left:     Z vs basket at a few steps (default cfg.plot_steps, with exact Z for geo)
     top right:    training loss
     bottom left:  Y0 during training against the reference (exact for geo, MC for aon)
     bottom right: geo: relative Z error per time step, aon: Y_T vs payoff on the test paths
     """
+    steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS[payoff_name]
     exact = payoff_name == "geo"
     eval_set = make_eval_set(cfg, exact=exact)
@@ -133,63 +140,140 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=(5, 15, 19), eva
         y0_ref, _ = mc_price(cfg, 1_000_000, payoff)
         ref_label = "MC, 1e6 paths"
 
-    torch.manual_seed(0)
-    np.random.seed(0)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
     model = build_model(cfg, net_type, h, payoff)
-    hist = train(model, cfg, payoff, n_iter=n_iter,
-                 eval_set=eval_set if exact else None, eval_every=eval_every)
 
+    t_start = time.perf_counter()
+    hist = train(model, cfg, payoff, n_iter=n_iter, M=M, lr_y0=lr_y0, lr_z0=lr_z0, lr_nets=lr_nets,
+                 eval_set=eval_set if exact else None, eval_every=eval_every)
+    wall = time.perf_counter() - t_start
+
+    # everything the plots need, evaluated on the fixed test paths
+    X, dW, Z_ex = eval_set["X"], eval_set["dW"], eval_set["Z_ex"]
+    Z_net = z_paths(model, X, dW).mean(-1)                      # (M_eval, N)
+    model.eval()
+    with torch.no_grad():
+        Y_T = model(X, dW)
+    model.train()
+    rel = z_error(model, cfg, eval_set)["rel"] if exact else None
+    y0_rel = abs(hist["y0"][-1] - y0_ref) / abs(y0_ref)
+
+    data = {
+        "model": net_type,
+        "payoff": payoff_name,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "hyperparameters": {
+            "config": {**asdict(cfg), "dt": cfg.dt},
+            "n_iter": n_iter, "h": h, "width": cfg.d + 10, "batch_size": M,
+            "lr_y0": lr_y0, "lr_z0": lr_z0, "lr_nets": lr_nets,
+            "lr_milestones": [int(0.5 * n_iter), int(0.75 * n_iter)], "lr_gamma": 0.1,
+            "seed": seed, "eval_every": eval_every, "eval_paths": len(X),
+            "n_params": sum(p.numel() for p in model.parameters()),
+        },
+        "timing": {
+            "train_wall_s": wall,                               # full train() call
+            "eval_wall_s": hist["eval_time"],                   # periodic Z evaluation inside train()
+            "train_wall_excl_eval_s": wall - hist["eval_time"],
+        },
+        "reference": {"y0": y0_ref, "label": ref_label},
+        "results": {
+            "y0": hist["y0"][-1], "y0_rel_err": y0_rel, "z0": hist["z0"][-1],
+            "z_rel_per_step": rel, "z_rel_mean": None if rel is None else rel.mean(),
+            "final_loss": hist["loss"][-1],
+        },
+        "history": {k: hist[k] for k in ("loss", "y0", "z0", "z_err_it", "z_err")},
+        "plot_data": {
+            "K": cfg.K,
+            "basket_label": "geometric mean G" if exact else "arithmetic mean B",
+            "z_vs_basket": [{"step": s,
+                             "basket": basket(X[:, s], payoff_name),
+                             "z_net": Z_net[:, s],
+                             "z_exact": None if Z_ex is None else Z_ex[:, s, 0]} for s in steps],
+            "terminal": {"basket_T": basket(X[:, -1], payoff_name),
+                         "y_T": Y_T,
+                         "payoff": payoff(X[:, -1], cfg.K)},
+        },
+    }
+
+    name = f"test_{net_type}_{payoff_name}"
+    path = save_json(data, name)
+    msg = (f"{net_type} ({payoff_name}): Y0 = {hist['y0'][-1]:.4f}, ref = {y0_ref:.4f}, "
+           f"Y0 rel err = {y0_rel:.2e}")
+    if exact:
+        msg += f", mean Z rel err = {rel.mean():.3f}"
+    print(msg + f", train time = {wall:.1f} s ({wall - hist['eval_time']:.1f} s excl. eval)")
+    print(f"saved {path}")
+
+    fig = plot_test(data)
+    save_plot(name)
+    plt.show()
+    plt.close(fig)
+    return data
+
+
+def plot_test(data):
+    """
+    makes the test figure purely from the saved data (the dict from run_test or a loaded json),
+    offline use: plot_test(load_json("results/test_shortcut_geo.json"))
+    """
+    pd, hist = data["plot_data"], data["history"]
     fig, axs = plt.subplots(2, 2, figsize=(12, 9))
 
-    plot_z_vs_basket(axs[0, 0], model, cfg, eval_set, steps, payoff_name)
-    axs[0, 0].set_title(f"Net {net_type}: Z vs basket")
+    ax = axs[0, 0]
+    for entry in pd["z_vs_basket"]:
+        B, z_net = np.asarray(entry["basket"]), np.asarray(entry["z_net"])
+        color = None
+        if entry["z_exact"] is not None:
+            idx = np.argsort(B)
+            line, = ax.plot(B[idx], np.asarray(entry["z_exact"])[idx], lw=2,
+                            label=f"exact, n={entry['step']}")
+            color = line.get_color()
+        ax.scatter(B[:1000], z_net[:1000], s=4, alpha=0.4, color=color,
+                   label=None if entry["z_exact"] is not None else f"network, n={entry['step']}")
+    ax.axvline(pd["K"], color="grey", lw=0.8)
+    ax.set_xlabel(pd["basket_label"])
+    ax.set_ylabel("Z, mean over assets")
+    ax.set_title(f"Net {data['model']}: Z vs basket")
+    ax.legend()
 
     axs[0, 1].semilogy(hist["loss"], lw=0.8)
     axs[0, 1].set_title("Training loss")
     axs[0, 1].set_xlabel("iteration")
 
     axs[1, 0].plot(hist["y0"], lw=0.8, label="Y0 network")
-    axs[1, 0].axhline(y0_ref, color="k", ls="--", lw=1, label=ref_label)
+    axs[1, 0].axhline(data["reference"]["y0"], color="k", ls="--", lw=1, label=data["reference"]["label"])
     axs[1, 0].set_title("Y0 during training")
     axs[1, 0].set_xlabel("iteration")
     axs[1, 0].legend()
 
-    y0_rel = abs(hist["y0"][-1] - y0_ref) / abs(y0_ref)
-    if exact:
-        rel = z_error(model, cfg, eval_set)["rel"]
-        axs[1, 1].semilogy(np.arange(cfg.N), rel, "o-", ms=3)
+    rel = data["results"]["z_rel_per_step"]
+    if rel is not None:
+        axs[1, 1].semilogy(np.arange(len(rel)), rel, "o-", ms=3)
         axs[1, 1].set_title("Relative Z error per time step")
         axs[1, 1].set_xlabel("time step n")
-        print(f"{net_type} ({payoff_name}): Y0 = {hist['y0'][-1]:.4f}, ref = {y0_ref:.4f}, "
-              f"Y0 rel err = {y0_rel:.2e}, mean Z rel err = {rel.mean():.3f}")
     else:
-        X = eval_set["X"]
-        model.eval()
-        with torch.no_grad():
-            Y_T = model(X, eval_set["dW"])
-        model.train()
-        B_T = basket(X[:, -1], payoff_name)
+        term = pd["terminal"]
+        B_T, Y_T, g = (np.asarray(term[k]) for k in ("basket_T", "y_T", "payoff"))
         axs[1, 1].scatter(B_T[:2000], Y_T[:2000], s=4, alpha=0.4, label="Y_T network")
-        idx = torch.argsort(B_T)
-        axs[1, 1].plot(B_T[idx], payoff(X[idx, -1], cfg.K), "k", lw=1, label="payoff g")
+        idx = np.argsort(B_T)
+        axs[1, 1].plot(B_T[idx], g[idx], "k", lw=1, label="payoff g")
         axs[1, 1].set_title("Terminal Y vs payoff on test paths")
-        axs[1, 1].set_xlabel("arithmetic mean B at T")
+        axs[1, 1].set_xlabel(f"{pd['basket_label']} at T")
         axs[1, 1].legend()
-        print(f"{net_type} ({payoff_name}): Y0 = {hist['y0'][-1]:.4f}, ref = {y0_ref:.4f}, "
-              f"Y0 rel err = {y0_rel:.2e}")
 
     fig.tight_layout()
-    save_plot(f"test_{net_type}_{payoff_name}")
-    plt.show()
-    plt.close(fig)
+    return fig
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test"])
+    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot"])
+    parser.add_argument("--json", help="results json to plot with replot")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="aon")
     parser.add_argument("--d", type=int, default=10)
     parser.add_argument("--K", type=float, default=100.0)
+    parser.add_argument("--N", type=int, default=20)
     parser.add_argument("--n_iter", type=int, default=1000)
     parser.add_argument("--h", type=int, default=2)
     parser.add_argument("--nets", nargs="+", choices=NET_TYPES, default=["A", "B", "C"],
@@ -200,7 +284,7 @@ if __name__ == "__main__":
 
     torch.manual_seed(0)
     np.random.seed(0)
-    cfg = Config(d=args.d, K=args.K)
+    cfg = Config(d=args.d, K=args.K,N=args.N)
 
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
@@ -210,3 +294,9 @@ if __name__ == "__main__":
 
     if "mc" in args.parts:
         run_mc(cfg, args.payoff)
+
+    if "replot" in args.parts:
+        if args.json is None:
+            parser.error("replot needs --json path/to/results.json")
+        plot_test(load_json(args.json))
+        plt.show()

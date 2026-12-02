@@ -1,3 +1,4 @@
+import time
 import numpy as np
 import torch
 
@@ -25,6 +26,7 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
 
     z0_history = np.zeros((n_iter, cfg.d))
     z_err_it, z_err = [], []
+    eval_time = 0.0        # wall time spent on the Z evaluation, so it can be excluded from training time
 
     for it in range(n_iter):
         X, dW = sample_paths(cfg, M)
@@ -43,11 +45,14 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
         z0_history[it] = model.z0.detach().numpy()
 
         if eval_set is not None and (it % eval_every == 0 or it == n_iter - 1):
+            t_eval = time.perf_counter()
             z_err_it.append(it)
             z_err.append(z_error(model, cfg, eval_set)["rel_mean"])
+            eval_time += time.perf_counter() - t_eval
 
     return {"loss": loss_history, "y0": y0_history, "z0": z0_history,
-            "z_err_it": np.array(z_err_it), "z_err": np.array(z_err)}
+            "z_err_it": np.array(z_err_it), "z_err": np.array(z_err),
+            "eval_time": eval_time}
 
 def sample_fixed(cfg, M, seed):
     """samples M paths with a fixed seed without disturbing the global numpy RNG"""

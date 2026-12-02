@@ -40,6 +40,13 @@ test :
 trains one net from the arsenal on --payoff and plots Z vs basket, loss,
 Y0 vs reference (exact for geo, MC for aon) and the Z error per step (geo)
 or terminal Y vs payoff (aon), saves plots/test_<net>_<payoff>.png
+and results/test_<net>_<payoff>.json with the model name, hyperparameters,
+training wall time, histories, errors and all the data behind the plot
+
+replot :
+remakes the test figure offline from a saved json, needs --json
+python run.py replot --json results/test_shortcut_geo.json
+(or in a notebook: plot_test(load_json(path)))
 
 
 Examples:

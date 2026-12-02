@@ -1,14 +1,44 @@
+import json
 from dataclasses import dataclass
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
 PLOT_DIR = Path(__file__).parent / "plots"
+RESULTS_DIR = Path(__file__).parent / "results"
 
 
 def save_plot(name):
     PLOT_DIR.mkdir(exist_ok=True)
     plt.savefig(PLOT_DIR / f"{name}.png", dpi=200, bbox_inches="tight")
+
+
+def to_jsonable(obj):
+    """recursively converts tensors, numpy arrays and numpy scalars to plain python for json"""
+    if isinstance(obj, dict):
+        return {k: to_jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [to_jsonable(v) for v in obj]
+    if hasattr(obj, "detach"):                        # torch tensor
+        obj = obj.detach().cpu().numpy()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, np.generic):
+        return obj.item()
+    return obj
+
+
+def save_json(data, name):
+    RESULTS_DIR.mkdir(exist_ok=True)
+    path = RESULTS_DIR / f"{name}.json"
+    with open(path, "w") as fh:
+        json.dump(to_jsonable(data), fh)
+    return path
+
+
+def load_json(path):
+    with open(path) as fh:
+        return json.load(fh)
 
 
 @dataclass
@@ -29,3 +59,8 @@ class Config:
     @property
     def S0(self):
         return self.s0 * np.ones(self.d)
+
+    @property
+    def plot_steps(self):
+        """time steps shown in the Z plots: N/4, 3N/4 and the last step N-1 (5, 15, 19 for N = 20)"""
+        return tuple(sorted({self.N // 4, 3 * self.N // 4, self.N - 1}))
