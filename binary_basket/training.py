@@ -2,7 +2,7 @@ import time
 import numpy as np
 import torch
 
-from payoffs import sample_paths, geo_Z
+from payoffs import sample_paths
 
 def make_optimizer(model, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, n_iter = 1000):
     # two different learning rates for y0 and Z
@@ -63,17 +63,17 @@ def sample_fixed(cfg, M, seed):
     return X, dW
 
 
-def make_eval_set(cfg, M=5000, seed=12345, exact=True):
+def make_eval_set(cfg, M=5000, seed=12345, z_fn=None):
     """
     builds a fixed test set that all models are evaluated against,
-    with the exact Z of the geometric basket at every time step (only if exact).
+    with the reference Z at every time step if z_fn is given (z_fn from reference.reference).
     dW is kept since the merged nets need the Y path to evaluate Z
     """
     X, dW = sample_fixed(cfg, M, seed)
     Z_ex = None
-    if exact:
+    if z_fn is not None:
         with torch.no_grad():
-            Z_ex = torch.stack([geo_Z(n * cfg.dt, X[:, n, :], cfg) for n in range(cfg.N)], dim=1)
+            Z_ex = torch.stack([z_fn(n * cfg.dt, X[:, n, :]) for n in range(cfg.N)], dim=1)
 
     return {"X": X, "dW": dW, "Z_ex": Z_ex}
 

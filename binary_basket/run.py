@@ -8,9 +8,11 @@ import matplotlib.pyplot as plt
 
 from config import Config, save_plot, save_json, load_json
 from payoffs import PAYOFFS, geo_exact_t0, geo_mean
-from mc import mc_convergence, plot_mc_convergence, mc_price
+from mc import mc_convergence, plot_mc_convergence
 from nets import Model, VanillaMDBSDE, ExtendedMDBSDE, ShortcutMDBSDE
 from training import train, make_eval_set, make_means, z_paths, z_error
+from drivers import make_driver
+from reference import reference
 
 
 MERGED = {"vanilla": VanillaMDBSDE, "extended": ExtendedMDBSDE, "shortcut": ShortcutMDBSDE}
@@ -21,16 +23,17 @@ def build_model(cfg, net_type, h, payoff):
     """
     builds any net from the arsenal
     A, B, C: one subnet per time step, net C gets the payoff scaled by K as an extra input
-    vanilla, extended, shortcut: one merged Z-net shared over time, driver f(y) = -r y
+    vanilla, extended, shortcut: one merged Z-net shared over time
+    all nets use the same driver f from cfg.driver (drivers.py)
     """
     width = cfg.d + 10
+    f = make_driver(cfg)
     if net_type in MERGED:
-        f = lambda y: -cfg.r * y
         g = lambda x: payoff(x, cfg.K)
         stats = make_means(cfg, payoff)
         return MERGED[net_type](cfg, f, g, stats, width, n_hidden=h)
     g_fn = (lambda x: payoff(x, cfg.K) / cfg.K) if net_type == "C" else None
-    return Model(cfg, net_type, width=width, h=h, g_fn=g_fn)
+    return Model(cfg, net_type, width=width, h=h, f=f, g_fn=g_fn)
 
 
 def basket(x, payoff_name):
@@ -59,6 +62,8 @@ def plot_z_vs_basket(ax, model, cfg, eval_set, steps, payoff_name="geo"):
 
 
 def run_mc(cfg, payoff_name):
+    if cfg.driver != "linear":
+        print("note: plain MC ignores the driver, the prices below are risk free (no default)")
     paths = [1000, 10_000, 100_000, 1_000_000]
     est, err = mc_convergence(cfg, PAYOFFS[payoff_name], paths)
     if payoff_name == "geo":
@@ -77,9 +82,13 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
     
     steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS["geo"]
-    eval_set = make_eval_set(cfg)
-    y0_ref, z0_ref = geo_exact_t0(cfg)
-    z0_ref = z0_ref.numpy()
+    ref = reference(cfg, "geo", make_driver(cfg))
+    if ref["z_fn"] is None:
+        raise NotImplementedError(f"overview needs a reference Z, none available for driver '{cfg.driver}' "
+                                  "with value dependent Q (finite difference reference not added yet)")
+    eval_set = make_eval_set(cfg, z_fn=ref["z_fn"])
+    y0_ref = ref["y0"]
+    z0_ref = ref["z_fn"](0.0, torch.tensor(cfg.S0, dtype=torch.float32).unsqueeze(0))[0].numpy()
     ncols = max(3, len(net_types))
 
     fig, axs = plt.subplots(2, ncols, figsize=(5 * ncols, 8), squeeze=False)
@@ -116,7 +125,7 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
         ax.set_xlabel("iteration")
         ax.legend()
     fig.tight_layout()
-    save_plot("overview")
+    save_plot(f"overview_{cfg.driver}")
     plt.show()
     plt.close(fig)
 
@@ -128,19 +137,16 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
     all plot data to results/test_<net>_<payoff>.json and plots it with plot_test:
     top left:     Z vs basket at a few steps (default cfg.plot_steps, with exact Z for geo)
     top right:    training loss
-    bottom left:  Y0 during training against the reference (exact for geo, MC for aon)
-    bottom right: geo: relative Z error per time step, aon: Y_T vs payoff on the test paths
+    bottom left:  Y0 during training against the reference if there is one (exact for geo, MC for aon)
+    bottom right: with reference Z: relative Z error per time step, else Y_T vs payoff on the test paths
     """
-   
+
     steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS[payoff_name]
-    exact = payoff_name == "geo"
-    eval_set = make_eval_set(cfg, exact=exact)
-    if exact:
-        y0_ref, ref_label = geo_exact_t0(cfg)[0], "exact"
-    else:
-        y0_ref, _ = mc_price(cfg, 1_000_000, payoff)
-        ref_label = "MC, 1e6 paths"
+    ref = reference(cfg, payoff_name, make_driver(cfg))
+    y0_ref, ref_label = ref["y0"], ref["label"]
+    exact = ref["z_fn"] is not None
+    eval_set = make_eval_set(cfg, z_fn=ref["z_fn"])
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     model = build_model(cfg, net_type, h, payoff)
@@ -158,11 +164,12 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
         Y_T = model(X, dW)
     model.train()
     rel = z_error(model, cfg, eval_set)["rel"] if exact else None
-    y0_rel = abs(hist["y0"][-1] - y0_ref) / abs(y0_ref)
+    y0_rel = None if y0_ref is None else abs(hist["y0"][-1] - y0_ref) / abs(y0_ref)
 
     data = {
         "model": net_type,
         "payoff": payoff_name,
+        "driver": cfg.driver,                                   # driver parameters are in config
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "hyperparameters": {
             "config": {**asdict(cfg), "dt": cfg.dt},
@@ -186,7 +193,7 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
         "history": {k: hist[k] for k in ("loss", "y0", "z0", "z_err_it", "z_err")},
         "plot_data": {
             "K": cfg.K,
-            "basket_label": "geometric mean G" if exact else "arithmetic mean B",
+            "basket_label": "geometric mean G" if payoff_name == "geo" else "arithmetic mean B",
             "z_vs_basket": [{"step": s,
                              "basket": basket(X[:, s], payoff_name),
                              "z_net": Z_net[:, s],
@@ -197,10 +204,11 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
         },
     }
 
-    name = f"test_{net_type}_{payoff_name}"
+    name = f"test_{net_type}_{payoff_name}_{cfg.driver}_s{cfg.seed}"
     path = save_json(data, name)
-    msg = (f"{net_type} ({payoff_name}): Y0 = {hist['y0'][-1]:.4f}, ref = {y0_ref:.4f}, "
-           f"Y0 rel err = {y0_rel:.2e}")
+    msg = f"{net_type} ({payoff_name}, {cfg.driver}): Y0 = {hist['y0'][-1]:.4f}"
+    if y0_ref is not None:
+        msg += f", ref = {y0_ref:.4f}, Y0 rel err = {y0_rel:.2e}"
     if exact:
         msg += f", mean Z rel err = {rel.mean():.3f}"
     print(msg + f", train time = {wall:.1f} s ({wall - hist['eval_time']:.1f} s excl. eval)")
@@ -243,7 +251,8 @@ def plot_test(data):
     axs[0, 1].set_xlabel("iteration")
 
     axs[1, 0].plot(hist["y0"], lw=0.8, label="Y0 network")
-    axs[1, 0].axhline(data["reference"]["y0"], color="k", ls="--", lw=1, label=data["reference"]["label"])
+    if data["reference"]["y0"] is not None:
+        axs[1, 0].axhline(data["reference"]["y0"], color="k", ls="--", lw=1, label=data["reference"]["label"])
     axs[1, 0].set_title("Y0 during training")
     axs[1, 0].set_xlabel("iteration")
     axs[1, 0].legend()
@@ -282,11 +291,20 @@ if __name__ == "__main__":
                         help="nets compared in overview")
     parser.add_argument("--net", choices=NET_TYPES, default="shortcut",
                         help="net trained in test")
+    parser.add_argument("--driver", choices=["linear", "default"], default="linear",
+                        help="BSDE driver: risk free or value dependent default risk")
+    parser.add_argument("--delta", type=float, default=2 / 3, help="recovery fraction (default driver)")
+    parser.add_argument("--gamma_h", type=float, default=0.2, help="intensity for y < v_h (default driver)")
+    parser.add_argument("--gamma_l", type=float, default=0.02, help="intensity for y >= v_l (default driver)")
+    parser.add_argument("--v_h", type=float, default=50.0)
+    parser.add_argument("--v_l", type=float, default=70.0)
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    cfg = Config(d=args.d, K=args.K,N=args.N, seed = args.seed)
+    cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed,
+                 driver=args.driver, delta=args.delta, gamma_h=args.gamma_h, gamma_l=args.gamma_l,
+                 v_h=args.v_h, v_l=args.v_l)
 
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)

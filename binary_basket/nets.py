@@ -59,14 +59,19 @@ def make_subnet(net_type, d_in, d_out, width, h):
 
 
 class Model(nn.Module):
-    def __init__(self, cfg, net_type, width, h, g_fn=None):
+    """
+    Nets A, B, C: one subnet per time step.
+
+    :param f: driver f(y), the BSDE step is Y_{n+1} = Y_n - f(Y_n) dt + Z_n dW_n (same as MergedBSDE)
+    """
+    def __init__(self, cfg, net_type, width, h, f, g_fn=None):
         super().__init__()
         self.register_buffer("log_s0", torch.log(torch.tensor(cfg.S0, dtype=torch.float32)))
         self.mu = cfg.r - cfg.q - 0.5 * cfg.sigma**2
         self.sigma = cfg.sigma
         self.z0 = torch.nn.Parameter(torch.zeros(cfg.d))
         self.y0 = torch.nn.Parameter(torch.tensor(0.0))
-        self.r = cfg.r
+        self.f = f
         self.dt = cfg.dt
         self.g_fn = g_fn
         self.net_type = net_type
@@ -84,11 +89,11 @@ class Model(nn.Module):
         Y = torch.ones(len(X)) * self.y0
         Z = self.z0.expand(len(X), -1)
         ys, zs = [Y], [Z]
-        Y = (1 + self.r * self.dt) * Y + (Z * dW[:, 0, :]).sum(-1)
+        Y = Y - self.f(Y) * self.dt + (Z * dW[:, 0, :]).sum(-1)
         ys.append(Y)
         for step in range(1, len(self.nets) + 1):
             Z = self.z_at(step, X[:, step, :])
-            Y = (1 + self.r * self.dt) * Y + (Z * dW[:, step, :]).sum(-1)
+            Y = Y - self.f(Y) * self.dt + (Z * dW[:, step, :]).sum(-1)
             ys.append(Y)
             zs.append(Z)
         if return_path:

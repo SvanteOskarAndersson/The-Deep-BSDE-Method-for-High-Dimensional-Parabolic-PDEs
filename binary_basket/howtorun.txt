@@ -1,6 +1,13 @@
 In this folder:
 
-- config.py sets all shared parameters so the code is less error prone
+- config.py sets all shared parameters so the code is less error prone,
+  including the BSDE driver and the default-risk parameters
+
+- drivers.py contains the BSDE drivers f(y): linear (risk free, f = -r y) and
+  default (value dependent default risk, f = -(1-delta) Q(y) y - r y), shared by all nets
+
+- reference.py gives the reference Y0 and Z for a payoff/driver pair
+  (exact for geo, MC for aon, None for value dependent default as of now)
 
 - mc.py contains functions for Monte Carlo: convergence, price and plots
 
@@ -35,17 +42,22 @@ The args:
 --h : hidden layers (int)
 --nets : nets compared in overview, any of A B C vanilla extended shortcut (default A B C)
 --net : net trained in test, one of A B C vanilla extended shortcut (default shortcut)
+--seed : random seed (int, default 0)
+--driver "linear" or "default" : risk free or value dependent default risk (default linear)
+--delta, --gamma_h, --gamma_l, --v_h, --v_l : default-risk parameters
+  (defaults 2/3, 0.2, 0.02, 50, 70 as in Han, Jentzen & E 2018)
+  --gamma_h = --gamma_l gives constant intensity, i.e. a linear problem with an exact reference
 
 test :
 trains one net from the arsenal on --payoff and plots Z vs basket, loss,
 Y0 vs reference (exact for geo, MC for aon) and the Z error per step (geo)
-or terminal Y vs payoff (aon), saves plots/test_<net>_<payoff>.png
-and results/test_<net>_<payoff>.json with the model name, hyperparameters,
+or terminal Y vs payoff (aon), saves plots/test_<net>_<payoff>_<driver>_s<seed>.png
+and results/test_<net>_<payoff>_<driver>_s<seed>.json with the model name, hyperparameters,
 training wall time, histories, errors and all the data behind the plot
 
 replot :
 remakes the test figure offline from a saved json, needs --json
-python run.py replot --json results/test_shortcut_geo.json
+python run.py replot --json results/test_shortcut_geo_linear_s0.json
 (or in a notebook: plot_test(load_json(path)))
 
 
@@ -60,4 +72,10 @@ python run.py test --net shortcut --payoff geo --n_iter 2000
 trains the shortcut merged net on the geometric basket against the exact solution
 
 python run.py mc --payoff aon
-MC price of the arithmetic basket option
+MC price of the arithmetic basket option (risk free, MC ignores the driver)
+
+python run.py test --net A --payoff geo --driver default --n_iter 2000
+trains net A on the geometric basket with value dependent default risk (no reference yet)
+
+python run.py test --net A --payoff geo --driver default --gamma_h 0.05 --gamma_l 0.05
+constant default intensity: linear problem, checked against the exact discounted solution

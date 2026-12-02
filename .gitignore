@@ -2,3 +2,5 @@
 notebooks/.DS_Store
 .venv
 binary_basket/results
+binary_basket/plots
+__pycache__/

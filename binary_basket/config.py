@@ -52,6 +52,14 @@ class Config:
     K: float = 100.0
     s0: float = 100.0
     seed: int = 0
+    # BSDE driver, "linear" (f = -r y) or "default" (value dependent default risk, see drivers.py)
+    # defaults for the default-risk parameters follow Han, Jentzen & E (PNAS 2018)
+    driver: str = "linear"
+    delta: float = 2 / 3        # recovery fraction at default
+    gamma_h: float = 0.2        # default intensity at low value (y < v_h)
+    gamma_l: float = 0.02       # default intensity at high value (y >= v_l)
+    v_h: float = 50.0
+    v_l: float = 70.0
 
     @property
     def dt(self):
