@@ -51,6 +51,7 @@ class Config:
     sigma: float = 0.2
     K: float = 100.0
     s0: float = 100.0
+    seed: int = 0
 
     @property
     def dt(self):

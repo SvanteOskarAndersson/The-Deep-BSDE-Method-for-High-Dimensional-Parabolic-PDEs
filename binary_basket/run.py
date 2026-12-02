@@ -74,6 +74,7 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
     bottom row shows relative error on Y0 and relative err. on Z0
     and the mean relative Z error over all time steps.
     """
+    
     steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS["geo"]
     eval_set = make_eval_set(cfg)
@@ -83,8 +84,8 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
 
     fig, axs = plt.subplots(2, ncols, figsize=(5 * ncols, 8), squeeze=False)
     for k, net_type in enumerate(net_types):
-        torch.manual_seed(0)
-        np.random.seed(0)
+        torch.manual_seed(cfg.seed)
+        np.random.seed(cfg.seed)
         model = build_model(cfg, net_type, h, payoff)
         hist = train(model, cfg, payoff, n_iter=n_iter, eval_set=eval_set, eval_every=eval_every)
 
@@ -121,7 +122,7 @@ def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
 
 
 def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every=100,
-             M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, seed=0):
+             M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2):
     """
     Trains a single net from the arsenal on the chosen payoff, saves every statistic and
     all plot data to results/test_<net>_<payoff>.json and plots it with plot_test:
@@ -130,6 +131,7 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
     bottom left:  Y0 during training against the reference (exact for geo, MC for aon)
     bottom right: geo: relative Z error per time step, aon: Y_T vs payoff on the test paths
     """
+   
     steps = cfg.plot_steps if steps is None else steps
     payoff = PAYOFFS[payoff_name]
     exact = payoff_name == "geo"
@@ -139,9 +141,8 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
     else:
         y0_ref, _ = mc_price(cfg, 1_000_000, payoff)
         ref_label = "MC, 1e6 paths"
-
-    torch.manual_seed(seed)
-    np.random.seed(seed)
+    torch.manual_seed(cfg.seed)
+    np.random.seed(cfg.seed)
     model = build_model(cfg, net_type, h, payoff)
 
     t_start = time.perf_counter()
@@ -168,7 +169,7 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
             "n_iter": n_iter, "h": h, "width": cfg.d + 10, "batch_size": M,
             "lr_y0": lr_y0, "lr_z0": lr_z0, "lr_nets": lr_nets,
             "lr_milestones": [int(0.5 * n_iter), int(0.75 * n_iter)], "lr_gamma": 0.1,
-            "seed": seed, "eval_every": eval_every, "eval_paths": len(X),
+            "seed": cfg.seed, "eval_every": eval_every, "eval_paths": len(X),
             "n_params": sum(p.numel() for p in model.parameters()),
         },
         "timing": {
@@ -274,6 +275,7 @@ if __name__ == "__main__":
     parser.add_argument("--d", type=int, default=10)
     parser.add_argument("--K", type=float, default=100.0)
     parser.add_argument("--N", type=int, default=20)
+    parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--n_iter", type=int, default=1000)
     parser.add_argument("--h", type=int, default=2)
     parser.add_argument("--nets", nargs="+", choices=NET_TYPES, default=["A", "B", "C"],
@@ -282,9 +284,9 @@ if __name__ == "__main__":
                         help="net trained in test")
     args = parser.parse_args()
 
-    torch.manual_seed(0)
-    np.random.seed(0)
-    cfg = Config(d=args.d, K=args.K,N=args.N)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    cfg = Config(d=args.d, K=args.K,N=args.N, seed = args.seed)
 
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
