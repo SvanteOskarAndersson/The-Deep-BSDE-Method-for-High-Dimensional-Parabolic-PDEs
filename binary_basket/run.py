@@ -5,6 +5,7 @@ from datetime import datetime
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
+from dataclasses import replace
 
 from config import Config, save_plot, save_json, load_json
 from payoffs import PAYOFFS, geo_exact_t0, geo_mean
@@ -70,6 +71,29 @@ def run_mc(cfg, payoff_name):
         print(f"exact: u = {geo_exact_t0(cfg)[0]}")
     plot_mc_convergence(paths, est, err)
 
+def run_zsteps(cfg, net_type, n_iter, h, Ns=(20, 40, 60)):
+    payoff = PAYOFFS["geo"]
+    fig, ax = plt.subplots(figsize=(7, 5))
+    for n in Ns:
+        cfg_n = replace(cfg, N=n)
+        ref = reference(cfg_n, "geo", make_driver(cfg_n))
+        eval_set = make_eval_set(cfg_n, z_fn=ref["z_fn"])
+        torch.manual_seed(0)
+        np.random.seed(0)
+        model = build_model(cfg_n, net_type, h, payoff)
+        hist = train(model, cfg_n, payoff, n_iter=n_iter, eval_set=None)
+        rel = z_error(model, cfg_n, eval_set=eval_set)["rel"]
+        y0_ref = ref["y0"]
+        y0_rel = abs(hist["y0"][-1] - y0_ref) / abs(y0_ref)
+        ax.semilogy(np.arange(cfg_n.N) * cfg_n.dt, rel, "o-", ms=3, label=f"N = {n}")
+        print(f"y0 ref: {y0_ref},  n = {n},  rel mean = {rel.mean()}")
+        print(f"y0 rel: {y0_rel}")
+    ax.set_xlabel("time t")
+    ax.set_ylabel("relative error")
+    ax.legend()
+    save_plot(f"zsteps_{net_type}")
+    plt.show()
+    plt.close()
 
 def run_overview(cfg, n_iter, h, net_types=("A", "B", "C"),
                  steps=None, eval_every=100):
@@ -278,10 +302,11 @@ def plot_test(data):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot"])
+    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps"])
     parser.add_argument("--json", help="results json to plot with replot")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="aon")
     parser.add_argument("--d", type=int, default=10)
+    parser.add_argument("--Ns", nargs="+", type=int, default=[20, 40, 60])
     parser.add_argument("--K", type=float, default=100.0)
     parser.add_argument("--N", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
@@ -305,6 +330,8 @@ if __name__ == "__main__":
     cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed,
                  driver=args.driver, delta=args.delta, gamma_h=args.gamma_h, gamma_l=args.gamma_l,
                  v_h=args.v_h, v_l=args.v_l)
+    if "zsteps" in args.parts:
+        run_zsteps(cfg, args.net, args.n_iter, args.h, Ns=args.Ns)
 
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
