@@ -300,9 +300,73 @@ def plot_test(data):
     return fig
 
 
+def run_dt(cfg, net_type, n_iter, h, payoff_name="geo", eval_every=500,
+           M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2):
+    """
+    Trains the same net with N and 2N time steps (same seed and hyperparameters) and compares
+    loss_var = test loss / Var(g) on the fixed test paths, evaluated every eval_every iterations:
+    left:   loss_var for N steps
+    middle: loss_var for 2N steps
+    right:  quotient loss_var(N) / loss_var(2N) at each evaluation point
+    saves the histories to results/dt_<net>_<payoff>_<driver>_N<N>_s<seed>.json
+    """
+    payoff = PAYOFFS[payoff_name]
+    runs = {}
+    for n in (cfg.N, 2 * cfg.N):
+        cfg_n = replace(cfg, N=n)
+        ref = reference(cfg_n, payoff_name, make_driver(cfg_n))
+        eval_set = make_eval_set(cfg_n, M=100_000, z_fn=ref["z_fn"])
+        torch.manual_seed(cfg.seed)
+        np.random.seed(cfg.seed)
+        model = build_model(cfg_n, net_type, h, payoff)
+        t_start = time.perf_counter()
+        hist = train(model, cfg_n, payoff, n_iter=n_iter, M=M, lr_y0=lr_y0, lr_z0=lr_z0,
+                     lr_nets=lr_nets, eval_set=eval_set, eval_every=eval_every)
+        wall = time.perf_counter() - t_start
+        runs[n] = {"it": hist["z_err_it"], "loss_var": hist["loss_var"], "test_loss": hist["test_loss"],
+                   "var": hist["var"], "y0": hist["y0"][-1], "train_wall_s": wall}
+        print(f"N = {n}: final loss_var = {hist['loss_var'][-1]:.3e}, Y0 = {hist['y0'][-1]:.4f}, "
+              f"train time = {wall:.1f} s")
+
+    N1, N2 = cfg.N, 2 * cfg.N
+    it = runs[N1]["it"]                       # same n_iter and eval_every -> same evaluation points
+    quot = runs[N1]["loss_var"] / runs[N2]["loss_var"]
+    print(f"final quotient loss_var(N={N1}) / loss_var(N={N2}) = {quot[-1]:.3f}")
+
+    data = {
+        "model": net_type, "payoff": payoff_name, "driver": cfg.driver,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "h": h, "batch_size": M,
+                            "lr_y0": lr_y0, "lr_z0": lr_z0, "lr_nets": lr_nets,
+                            "seed": cfg.seed, "eval_every": eval_every},
+        "runs": {f"N{n}": r for n, r in runs.items()},
+        "quotient": quot,
+    }
+    name = f"dt_{net_type}_{payoff_name}_{cfg.driver}_N{N1}_s{cfg.seed}"
+    print(f"saved {save_json(data, name)}")
+
+    fig, axs = plt.subplots(1, 3, figsize=(16, 4.5))
+    for ax, n, c in ((axs[0], N1, "C0"), (axs[1], N2, "C1")):
+        ax.semilogy(it, runs[n]["loss_var"], "o-", ms=3, color=c)
+        ax.set_title(f"Test loss / Var(g), N = {n}")
+    axs[2].plot(it, quot, "o-", ms=3, color="C2")
+    axs[2].axhline(1.0, color="grey", lw=0.8, ls="--")
+    axs[2].set_title(f"loss_var(N={N1}) / loss_var(N={N2})")
+    for ax in axs:
+        ax.set_xlabel("iteration")
+    fig.suptitle(f"Net {net_type}, {payoff_name}, {cfg.driver}")
+    fig.tight_layout()
+    save_plot(name)
+    plt.show()
+    plt.close(fig)
+    return data
+
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps"])
+    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps", "dt"])
+    parser.add_argument("--eval_every", type=int, default=500, help="evaluation interval in dt")
     parser.add_argument("--json", help="results json to plot with replot")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="aon")
     parser.add_argument("--d", type=int, default=10)
@@ -338,6 +402,9 @@ if __name__ == "__main__":
 
     if "test" in args.parts:
         run_test(cfg, args.net, args.n_iter, args.h, payoff_name=args.payoff)
+
+    if "dt" in args.parts:
+        run_dt(cfg, args.net, args.n_iter, args.h, payoff_name=args.payoff, eval_every=args.eval_every)
 
     if "mc" in args.parts:
         run_mc(cfg, args.payoff)

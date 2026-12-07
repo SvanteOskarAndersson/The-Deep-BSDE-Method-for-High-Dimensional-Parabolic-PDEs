@@ -15,6 +15,11 @@ def make_optimizer(model, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, n_iter = 1000):
         opt, milestones=[int(0.5 * n_iter), int(0.75 * n_iter)], gamma=0.1)
     return opt, sched
 
+def V(payoff, X, cfg):
+    with torch.no_grad():
+        g = payoff(X[:, -1, :], cfg.K)
+        return ((g - torch.mean(g)) ** 2).mean().item()
+
 def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=1e-2, eval_set=None, eval_every=100):
     """
     Trains the chosen model with L2 loss for n_iter iterations
@@ -26,7 +31,11 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
 
     z0_history = np.zeros((n_iter, cfg.d))
     z_err_it, z_err = [], []
-    eval_time = 0.0        # wall time spent on the Z evaluation, so it can be excluded from training time
+    test_loss = []
+    eval_time = 0.0        # wall time spent on the evaluation, so it can be excluded from training time
+
+    # payoff variance on the fixed test paths, model independent so computed once
+    var_test = V(payoff, eval_set["X"], cfg) if eval_set is not None else np.nan
 
     for it in range(n_iter):
         X, dW = sample_paths(cfg, M)
@@ -47,12 +56,29 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
         if eval_set is not None and (it % eval_every == 0 or it == n_iter - 1):
             t_eval = time.perf_counter()
             z_err_it.append(it)
-            z_err.append(z_error(model, cfg, eval_set)["rel_mean"])
+            if eval_set["Z_ex"] is not None:          # Z error only when a reference Z exists
+                z_err.append(z_error(model, cfg, eval_set)["rel_mean"])
+            test_loss.append(eval_loss(model, cfg, payoff, eval_set))
             eval_time += time.perf_counter() - t_eval
 
+    test_loss = np.array(test_loss)
     return {"loss": loss_history, "y0": y0_history, "z0": z0_history,
             "z_err_it": np.array(z_err_it), "z_err": np.array(z_err),
-            "eval_time": eval_time}
+            "eval_time": eval_time,
+            "test_loss": test_loss,            # at the iterations in z_err_it
+            "var": var_test,
+            "loss_var": test_loss / var_test}
+
+
+def eval_loss(model, cfg, payoff, eval_set):
+    """L2 loss mean((Y_T - g(X_T))^2) on the fixed test paths"""
+    X, dW = eval_set["X"], eval_set["dW"]
+    model.eval()
+    with torch.no_grad():
+        y = model(X, dW)
+        loss = torch.mean((y - payoff(X[:, -1, :], cfg.K)) ** 2).item()
+    model.train()
+    return loss
 
 def sample_fixed(cfg, M, seed):
     """samples M paths with a fixed seed without disturbing the global numpy RNG"""
