@@ -4,3 +4,4 @@ notebooks/.DS_Store
 binary_basket/results
 binary_basket/plots
 __pycache__/
+*.pyc
