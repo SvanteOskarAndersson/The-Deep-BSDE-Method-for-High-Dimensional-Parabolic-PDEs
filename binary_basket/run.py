@@ -34,9 +34,9 @@ def build_model(cfg, net_type, h, payoff, width = None):
     if net_type in MERGED:
         g = lambda x: payoff(x, cfg.K)
         stats = make_means(cfg, payoff)
-        return MERGED[net_type](cfg, f, g, stats, width, n_hidden=h)
+        return MERGED[net_type](cfg, f, g, stats, width, n_hidden=h).to(cfg.device)
     g_fn = (lambda x: payoff(x, cfg.K) / cfg.K) if net_type == "C" else None
-    return Model(cfg, net_type, width=width, h=h, f=f, g_fn=g_fn)
+    return Model(cfg, net_type, width=width, h=h, f=f, g_fn=g_fn).to(cfg.device)
 
 
 def basket(x, payoff_name):

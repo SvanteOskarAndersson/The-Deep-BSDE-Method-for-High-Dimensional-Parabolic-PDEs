@@ -122,9 +122,13 @@ def main():
     parser.add_argument("--N", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0, help="seed for training in every trial")
     parser.add_argument("--driver", choices=["linear", "default"], default="linear")
+    # where to train: the NVIDIA GPU if there is one (e.g. on Kaggle), else the cpu
+    default_device = "cuda" if torch.cuda.is_available() else "cpu"
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default=default_device)
     args = parser.parse_args()
 
-    cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed, driver=args.driver)
+    cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed, driver=args.driver, device=args.device)
+    print(f"device: {cfg.device}")
     random_search(cfg, args.net, args.payoff, args.n_trials, args.n_iter, seed=args.search_seed)
 
 if __name__ == "__main__":

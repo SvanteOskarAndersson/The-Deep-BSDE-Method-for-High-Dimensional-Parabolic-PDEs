@@ -10,7 +10,9 @@ def sample_paths(cfg, bs, N=None):
     X = np.empty((bs, N + 1, cfg.d))
     X[:, 0] = cfg.S0
     X[:, 1:] = cfg.S0 * np.exp(np.cumsum(log_incr, axis=1))
-    return torch.tensor(X, dtype=torch.float32), torch.tensor(dW, dtype=torch.float32)
+    # paths are drawn with numpy on the cpu (same random numbers on every device), then copied to cfg.device
+    return (torch.tensor(X, dtype=torch.float32, device=cfg.device),
+            torch.tensor(dW, dtype=torch.float32, device=cfg.device))
 
 
 def g_aon(x, K):

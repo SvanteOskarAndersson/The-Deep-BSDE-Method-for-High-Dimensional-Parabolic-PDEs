@@ -51,7 +51,7 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
 
         loss_history[it] = loss.item()
         y0_history[it] = model.y0.item()
-        z0_history[it] = model.z0.detach().numpy()
+        z0_history[it] = model.z0.detach().cpu().numpy()
 
         if eval_set is not None and (it % eval_every == 0 or it == n_iter - 1):
             t_eval = time.perf_counter()
@@ -134,8 +134,8 @@ def z_error(model, cfg, eval_set):
     Z_net = z_paths(model, eval_set["X"], eval_set["dW"])
     Z_ex = eval_set["Z_ex"]
 
-    diff2 = ((Z_net - Z_ex) ** 2).sum(-1).mean(0).numpy()
-    ex2 = (Z_ex ** 2).sum(-1).mean(0).numpy()
+    diff2 = ((Z_net - Z_ex) ** 2).sum(-1).mean(0).cpu().numpy()
+    ex2 = (Z_ex ** 2).sum(-1).mean(0).cpu().numpy()
     rel = np.sqrt(diff2 / ex2)
 
     return {"rel": rel, "rel_mean": rel.mean()}

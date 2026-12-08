@@ -52,6 +52,7 @@ class Config:
     K: float = 100.0
     s0: float = 100.0
     seed: int = 0
+    device: str = "cpu"         # where tensors and models live: "cpu", "cuda" (NVIDIA GPU) or "mps" (Apple GPU)
     # BSDE driver, "linear" (f = -r y) or "default" (value dependent default risk, see drivers.py)
     # defaults for the default-risk parameters follow Han, Jentzen & E (PNAS 2018)
     driver: str = "linear"

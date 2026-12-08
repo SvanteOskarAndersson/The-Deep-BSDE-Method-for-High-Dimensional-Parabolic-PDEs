@@ -86,7 +86,7 @@ class Model(nn.Module):
         return self.nets[step - 1](x_in)
 
     def forward(self, X, dW, return_path=False):
-        Y = torch.ones(len(X)) * self.y0
+        Y = torch.ones(len(X), device=X.device) * self.y0
         Z = self.z0.expand(len(X), -1)
         ys, zs = [Y], [Z]
         Y = Y - self.f(Y) * self.dt + (Z * dW[:, 0, :]).sum(-1)
