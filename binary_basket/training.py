@@ -36,7 +36,8 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
 
     # payoff variance on the fixed test paths, model independent so computed once
     var_test = V(payoff, eval_set["X"], cfg) if eval_set is not None else np.nan
-
+    train_time = []
+    t_start = time.perf_counter()
     for it in range(n_iter):
         X, dW = sample_paths(cfg, M)
         y = model(X, dW)
@@ -55,6 +56,7 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
 
         if eval_set is not None and (it % eval_every == 0 or it == n_iter - 1):
             t_eval = time.perf_counter()
+            train_time.append(t_eval - t_start - eval_time)
             z_err_it.append(it)
             if eval_set["Z_ex"] is not None:          # Z error only when a reference Z exists
                 z_err.append(z_error(model, cfg, eval_set)["rel_mean"])
@@ -67,7 +69,8 @@ def train(model, cfg, payoff, n_iter=1000, M=256, lr_y0=1.0, lr_z0=1.0, lr_nets=
             "eval_time": eval_time,
             "test_loss": test_loss,            # at the iterations in z_err_it
             "var": var_test,
-            "loss_var": test_loss / var_test}
+            "loss_var": test_loss / var_test,
+            "train_time": np.array(train_time)}
 
 
 def eval_loss(model, cfg, payoff, eval_set):

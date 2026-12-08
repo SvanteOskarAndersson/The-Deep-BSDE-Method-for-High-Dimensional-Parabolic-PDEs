@@ -363,11 +363,67 @@ def run_dt(cfg, net_type, n_iter, h, payoff_name="geo", eval_every=500,
     plt.close(fig)
     return data
 
+def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256):
+    """
+    trains each net in net_types and records test loss and R = loss / Var(g) against training time
+    (evaluation time excluded), evaluated every eval_every iterations. Plots loss vs time and
+    R vs time with one curve per net, and saves everything to
+    results/time_<nets>_<payoff>_<driver>_it<n_iter>_M<M>_s<seed>.json
+    """
+    payoff = PAYOFFS[payoff_name]
+    eval_set = make_eval_set(cfg)
+    results = {}
+    for net in net_types:
+        torch.manual_seed(cfg.seed)
+        np.random.seed(cfg.seed)
+        model = build_model(cfg, net, h, payoff)
+        hist = train(model, cfg, payoff, n_iter=n_iter, M=M, eval_set=eval_set, eval_every=eval_every)
+        results[net] = {'time': hist['train_time'],
+                        'loss': hist['test_loss'],
+                        'R': hist['loss_var'],
+                        'it': hist['z_err_it'],                     # iteration of each point
+                        'y0': float(hist['y0'][-1]),
+                        'n_params': sum(p.numel() for p in model.parameters())}
+        print(f"{net}: final loss = {hist['test_loss'][-1]:.3f}, final R = {hist['loss_var'][-1]:.4f}, "
+              f"train time = {hist['train_time'][-1]:.1f} s")
 
+    # one name for the json and both plots, so runs with different settings don't overwrite each other
+    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_M{M}_s{cfg.seed}"
+
+    data = {
+        "models": list(net_types),
+        "payoff": payoff_name,
+        "driver": cfg.driver,                                   # driver parameters are in config
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "h": h, "batch_size": M,
+                            "seed": cfg.seed, "eval_every": eval_every,
+                            "eval_paths": len(eval_set["X"])},
+        "var": float(hist["var"]),                              # Var(g) on the test paths, same for all nets
+        "results": results,
+    }
+    print(f"saved {save_json(data, f'time_{suffix}')}")
+
+    # two figures, same layout: test loss vs time and R vs time, one curve per net
+    figures = [("loss", "test loss", "time_loss"),
+               ("R", "R = loss / Var(g)", "time_R")]
+    for key, ylabel, name in figures:
+        fig, ax = plt.subplots(figsize=(7, 5))
+        for net, data in results.items():
+            ax.semilogy(data["time"], data[key], "o-", ms=3, label=f"Net {net}")
+        ax.set_xlabel("training time [s]")
+        ax.set_ylabel(ylabel)
+        ax.set_title(f"{ylabel} vs training time, {payoff_name}, M = {M}")
+        ax.legend()
+        fig.tight_layout()
+        save_plot(f"{name}_{suffix}")
+        plt.show()
+        plt.close(fig)
+
+    return results
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps", "dt"])
+    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps", "dt", "time"])
     parser.add_argument("--eval_every", type=int, default=500, help="evaluation interval in dt")
     parser.add_argument("--json", help="results json to plot with replot")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="aon")
@@ -401,6 +457,9 @@ if __name__ == "__main__":
     if "zsteps" in args.parts:
         run_zsteps(cfg, args.net, args.n_iter, args.h, Ns=args.Ns)
 
+    if "time" in args.parts:
+        run_time(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, M=args.M, eval_every=100)
+    
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
 
