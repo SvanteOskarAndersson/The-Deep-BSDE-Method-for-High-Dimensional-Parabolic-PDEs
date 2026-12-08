@@ -72,7 +72,7 @@ def random_search(cfg, net_type, payoff_name, n_trials, n_iter, seed=0):
     prints one line per trial, saves all results sorted by score to
     results/search_<net>_<payoff>.json and returns them
     """
-    eval_set = make_eval_set(cfg) # every trial is scored on theze paths
+    eval_set = make_eval_set(cfg, M = 20_000) # every trial is scored on theze paths
     rng = np.random.default_rng(seed)
     results = []
     best = float("inf")
