@@ -20,14 +20,16 @@ MERGED = {"vanilla": VanillaMDBSDE, "extended": ExtendedMDBSDE, "shortcut": Shor
 NET_TYPES = ["A", "B", "C", *MERGED]        # the whole arsenal
 
 
-def build_model(cfg, net_type, h, payoff):
+def build_model(cfg, net_type, h, payoff, width = None):
     """
     builds any net from the arsenal
     A, B, C: one subnet per time step, net C gets the payoff scaled by K as an extra input
     vanilla, extended, shortcut: one merged Z-net shared over time
     all nets use the same driver f from cfg.driver (drivers.py)
     """
-    width = cfg.d + 10
+    if width is None:
+        width = cfg.d + 10
+        
     f = make_driver(cfg)
     if net_type in MERGED:
         g = lambda x: payoff(x, cfg.K)
@@ -375,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--N", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--n_iter", type=int, default=1000)
+    parser.add_argument("--M", type=int, default=256)    
     parser.add_argument("--h", type=int, default=2)
     parser.add_argument("--nets", nargs="+", choices=NET_TYPES, default=["A", "B", "C"],
                         help="nets compared in overview")
@@ -404,7 +407,7 @@ if __name__ == "__main__":
         run_test(cfg, args.net, args.n_iter, args.h, payoff_name=args.payoff)
 
     if "dt" in args.parts:
-        run_dt(cfg, args.net, args.n_iter, args.h, payoff_name=args.payoff, eval_every=args.eval_every)
+        run_dt(cfg, args.net, args.n_iter, args.h, payoff_name=args.payoff, eval_every=args.eval_every, M=args.M)
 
     if "mc" in args.parts:
         run_mc(cfg, args.payoff)
