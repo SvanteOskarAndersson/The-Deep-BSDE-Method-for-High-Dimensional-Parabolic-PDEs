@@ -421,9 +421,80 @@ def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256
 
     return results
 
+
+def run_y0N(cfg, net_types, n_iter, h, payoff_name="geo", Ns=(20, 40, 80, 160), M=256, seeds=(0, 1, 2)):
+    """
+    trains each net in net_types for every number of time steps in Ns 
+    and plots the learned Y0 against Nn to shows if Y0 stabilises as the time grid is refined.
+    Uses mean over seeds.
+    Y0 of one run is the mean over its last 100 iterations.
+    saves to results/y0N_<nets>_<payoff>_<driver>_it<n_iter>_M<M>_seeds<n_seeds>.json
+    """
+    payoff = PAYOFFS[payoff_name]
+    ref = reference(cfg, payoff_name, make_driver(cfg))
+    results = {}
+    for net in net_types:
+        y0_all = []
+        for n in Ns:
+            y0_seeds = []
+            for seed in seeds:
+                cfg_n = replace(cfg, N=n, seed=seed)
+                torch.manual_seed(seed)
+                np.random.seed(seed)
+                model = build_model(cfg_n, net, h, payoff)
+                t_start = time.perf_counter()
+                hist = train(model, cfg_n, payoff, n_iter=n_iter, M=M, eval_set=None)
+                y0 = float(hist["y0"][-100:].mean())
+                y0_seeds.append(y0)
+                print(f"{net}, N = {n:4d}, seed {seed}: Y0 = {y0:.4f}, "
+                      f"train time = {time.perf_counter() - t_start:.1f} s")
+            y0_all.append(y0_seeds)
+        y0_all = np.array(y0_all)
+        results[net] = {"mean": y0_all.mean(axis=1),
+                        "std": y0_all.std(axis=1, ddof=1), # sample std over the seeds
+                        "all": y0_all}
+        print(f"{net}: mean Y0 per N = {np.round(results[net]['mean'], 4)}, "
+              f"std = {np.round(results[net]['std'], 4)}")
+
+    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_M{M}_seeds{len(seeds)}"
+
+    data = {
+        "models": list(net_types),
+        "payoff": payoff_name,
+        "driver": cfg.driver,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "h": h, "batch_size": M,
+                            "seeds": list(seeds), "y0_average_over_last": 100},
+        "Ns": list(Ns),
+        "reference": {"y0": ref["y0"], "label": ref["label"]},
+        "results": results,
+    }
+    print(f"saved {save_json(data, f'y0N_{suffix}')}")
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    for net, res in results.items():
+        ax.errorbar(Ns, res["mean"], yerr=res["std"], fmt="o-", ms=4, capsize=3, label=f"Net {net}")
+    if ref["y0"] is not None:
+        ax.axhline(ref["y0"], color="k", ls="--", lw=1, label=f"reference ({ref['label']})")
+    ax.set_xscale("log", base=2)
+    ax.set_xticks(Ns)
+    ax.set_xticklabels([str(n) for n in Ns])
+    ax.set_xlabel("number of time steps N")
+    ax.set_ylabel("Y0 (mean $\\pm$ std over seeds)")
+    ax.set_title(f"Y0 vs number of time steps, {payoff_name}, {cfg.driver}, "
+                 f"{n_iter} iterations, {len(seeds)} seeds")
+    ax.legend()
+    fig.tight_layout()
+    save_plot(f"y0N_{suffix}")
+    plt.show()
+    plt.close(fig)
+
+    return data
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps", "dt", "time"])
+    parser.add_argument("parts", nargs="+", choices=["mc", "overview", "test", "replot", "zsteps", "dt", "time", "y0N"])
     parser.add_argument("--eval_every", type=int, default=500, help="evaluation interval in dt")
     parser.add_argument("--json", help="results json to plot with replot")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="aon")
@@ -432,6 +503,7 @@ if __name__ == "__main__":
     parser.add_argument("--K", type=float, default=100.0)
     parser.add_argument("--N", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--n_seeds", type=int, default=3, help="number of seeds in y0N, starting at --seed")
     parser.add_argument("--n_iter", type=int, default=1000)
     parser.add_argument("--M", type=int, default=256)    
     parser.add_argument("--h", type=int, default=2)
@@ -459,6 +531,11 @@ if __name__ == "__main__":
 
     if "time" in args.parts:
         run_time(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, M=args.M, eval_every=100)
+
+    if "y0N" in args.parts:
+        Ns = [args.N * 2 ** k for k in range(4)]       # N, 2N, 4N, 8N
+        seeds = [args.seed + j for j in range(args.n_seeds)]   # --seed, --seed + 1, ...
+        run_y0N(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, Ns=Ns, M=args.M, seeds=seeds)
     
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)

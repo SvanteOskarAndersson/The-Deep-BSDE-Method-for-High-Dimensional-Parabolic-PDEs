@@ -65,6 +65,10 @@ python run.py replot --json results/test_F_geo_linear_s0.json
 
 
 Examples:
+python run.py y0N --nets A B C D E F --payoff geo --n_iter 2000 --n_seeds 3
+evaluates Y0 for N, 4N, and 8N for stabilization on Y0. 
+plots mean and error bars across n_seeds amount of seeds
+
 python run.py overview --n_iter 3000
 trains A, B and C for 3000 iterations, saves plots/overview.png
 
