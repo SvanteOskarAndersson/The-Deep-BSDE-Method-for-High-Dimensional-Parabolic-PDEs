@@ -16,7 +16,7 @@ from drivers import make_driver
 from reference import reference
 
 
-MERGED = {"vanilla": VanillaMDBSDE, "extended": ExtendedMDBSDE, "shortcut": ShortcutMDBSDE}
+MERGED = {"D": VanillaMDBSDE, "E": ExtendedMDBSDE, "F": ShortcutMDBSDE}   # D vanilla, E extended, F shortcut
 NET_TYPES = ["A", "B", "C", *MERGED]        # the whole arsenal
 
 
@@ -24,7 +24,7 @@ def build_model(cfg, net_type, h, payoff, width = None):
     """
     builds any net from the arsenal
     A, B, C: one subnet per time step, net C gets the payoff scaled by K as an extra input
-    vanilla, extended, shortcut: one merged Z-net shared over time
+    D (vanilla), E (extended), F (shortcut): one merged Z-net shared over time
     all nets use the same driver f from cfg.driver (drivers.py)
     """
     if width is None:
@@ -250,7 +250,7 @@ def run_test(cfg, net_type, n_iter, h, payoff_name="geo", steps=None, eval_every
 def plot_test(data):
     """
     makes the test figure purely from the saved data (the dict from run_test or a loaded json),
-    offline use: plot_test(load_json("results/test_shortcut_geo.json"))
+    offline use: plot_test(load_json("results/test_F_geo.json"))
     """
     pd, hist = data["plot_data"], data["history"]
     fig, axs = plt.subplots(2, 2, figsize=(12, 9))
@@ -381,7 +381,7 @@ if __name__ == "__main__":
     parser.add_argument("--h", type=int, default=2)
     parser.add_argument("--nets", nargs="+", choices=NET_TYPES, default=["A", "B", "C"],
                         help="nets compared in overview")
-    parser.add_argument("--net", choices=NET_TYPES, default="shortcut",
+    parser.add_argument("--net", choices=NET_TYPES, default="F",
                         help="net trained in test")
     parser.add_argument("--driver", choices=["linear", "default"], default="linear",
                         help="BSDE driver: risk free or value dependent default risk")

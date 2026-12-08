@@ -111,7 +111,7 @@ def random_search(cfg, net_type, payoff_name, n_trials, n_iter, seed=0):
 def main():
     parser = argparse.ArgumentParser(description="random search over the hyperparameters in SPACE")
     # what to search
-    parser.add_argument("--net", choices=NET_TYPES, default="vanilla")
+    parser.add_argument("--net", choices=NET_TYPES, default="D")
     parser.add_argument("--payoff", choices=["aon", "geo"], default="geo")
     parser.add_argument("--n_trials", type=int, default=20, help="trial 0 is DEFAULT_PARAMS")
     parser.add_argument("--n_iter", type=int, default=1000, help="training iterations per trial")

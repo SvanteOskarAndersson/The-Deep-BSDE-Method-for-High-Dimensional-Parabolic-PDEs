@@ -40,8 +40,8 @@ The args:
 --K : strike (float)
 --n_iter : training iterations (int)
 --h : hidden layers (int)
---nets : nets compared in overview, any of A B C vanilla extended shortcut (default A B C)
---net : net trained in test, one of A B C vanilla extended shortcut (default shortcut)
+--nets : nets compared in overview, any of A B C D E F (D vanilla, E extended, F shortcut merged) (default A B C)
+--net : net trained in test, one of A B C D E F (default F)
 --seed : random seed (int, default 0)
 --driver "linear" or "default" : risk free or value dependent default risk (default linear)
 --delta, --gamma_h, --gamma_l, --v_h, --v_l : default-risk parameters
@@ -57,7 +57,7 @@ training wall time, histories, errors and all the data behind the plot
 
 replot :
 remakes the test figure offline from a saved json, needs --json
-python run.py replot --json results/test_shortcut_geo_linear_s0.json
+python run.py replot --json results/test_F_geo_linear_s0.json
 (or in a notebook: plot_test(load_json(path)))
 
 
@@ -65,11 +65,11 @@ Examples:
 python run.py overview --n_iter 3000
 trains A, B and C for 3000 iterations, saves plots/overview.png
 
-python run.py overview --nets A B C vanilla extended shortcut --n_iter 3000
+python run.py overview --nets A B C D E F --n_iter 3000
 compares all six nets in one figure
 
-python run.py test --net shortcut --payoff geo --n_iter 2000
-trains the shortcut merged net on the geometric basket against the exact solution
+python run.py test --net F --payoff geo --n_iter 2000
+trains the F (shortcut) merged net on the geometric basket against the exact solution
 
 python run.py mc --payoff aon
 MC price of the arithmetic basket option (risk free, MC ignores the driver)
