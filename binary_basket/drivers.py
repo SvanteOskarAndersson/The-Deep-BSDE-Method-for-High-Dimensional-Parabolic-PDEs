@@ -19,8 +19,8 @@ class Driver:
     delta: float = 0.0
     gamma_h: float = 0.0
     gamma_l: float = 0.0
-    v_h: float = 50.0
-    v_l: float = 70.0
+    v_h: float = 60.0
+    v_l: float = 80.0
 
     def __post_init__(self):
         if self.gamma_h < self.gamma_l:
