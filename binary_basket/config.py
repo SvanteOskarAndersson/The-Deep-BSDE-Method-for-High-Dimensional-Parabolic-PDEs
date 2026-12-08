@@ -54,13 +54,15 @@ class Config:
     seed: int = 0
     device: str = "cpu"         # where tensors and models live: "cpu", "cuda" (NVIDIA GPU) or "mps" (Apple GPU)
     # BSDE driver, "linear" (f = -r y) or "default" (value dependent default risk, see drivers.py)
-    # defaults for the default-risk parameters follow Han, Jentzen & E (PNAS 2018)
+    # Q(y) = gamma_1 for y < v_1, gamma_2 for y >= v_2, linear in between.
+    # gamma_1 < gamma_2: Q increasing in the value (used here); swap them for Han, Jentzen & E (2018)
+    # this is the only place the defaults are set, run.py and drivers.py read them from here
     driver: str = "linear"
     delta: float = 2 / 3        # recovery fraction at default
-    gamma_h: float = 0.2        # default intensity at low value (y < v_h)
-    gamma_l: float = 0.02       # default intensity at high value (y >= v_l)
-    v_h: float = 50.0
-    v_l: float = 70.0
+    gamma_1: float = 0.02       # default intensity at low value (y < v_1)
+    gamma_2: float = 0.2        # default intensity at high value (y >= v_2)
+    v_1: float = 60.0
+    v_2: float = 80.0
 
     @property
     def dt(self):

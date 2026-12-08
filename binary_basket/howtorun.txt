@@ -4,7 +4,9 @@ In this folder:
   including the BSDE driver and the default-risk parameters
 
 - drivers.py contains the BSDE drivers f(y): linear (risk free, f = -r y) and
-  default (value dependent default risk, f = -(1-delta) Q(y) y - r y), shared by all nets
+  default (value dependent default risk, f = -(1-delta) Q(y) y - r y), shared by all nets.
+  Q(y) = gamma_1 for y < v_1, gamma_2 for y >= v_2, linear in between
+  (default: increasing Q, 0.02 -> 0.2 between 60 and 80)
 
 - reference.py gives the reference Y0 and Z for a payoff/driver pair
   (exact for geo, MC for aon, None for value dependent default as of now)
@@ -44,9 +46,10 @@ The args:
 --net : net trained in test, one of A B C D E F (default F)
 --seed : random seed (int, default 0)
 --driver "linear" or "default" : risk free or value dependent default risk (default linear)
---delta, --gamma_h, --gamma_l, --v_h, --v_l : default-risk parameters
-  (defaults 2/3, 0.2, 0.02, 50, 70 as in Han, Jentzen & E 2018)
-  --gamma_h = --gamma_l gives constant intensity, i.e. a linear problem with an exact reference
+--delta, --gamma_1, --gamma_2, --v_1, --v_2 : default-risk parameters
+  (defaults 2/3, 0.02, 0.2, 60, 80 set in config.py: Q increasing in the value)
+  --gamma_1 0.2 --gamma_2 0.02 gives the decreasing Q of Han, Jentzen & E 2018
+  --gamma_1 = --gamma_2 gives constant intensity, i.e. a linear problem with an exact reference
 
 test :
 trains one net from the arsenal on --payoff and plots Z vs basket, loss,
@@ -77,5 +80,5 @@ MC price of the arithmetic basket option (risk free, MC ignores the driver)
 python run.py test --net A --payoff geo --driver default --n_iter 2000
 trains net A on the geometric basket with value dependent default risk (no reference yet)
 
-python run.py test --net A --payoff geo --driver default --gamma_h 0.05 --gamma_l 0.05
+python run.py test --net A --payoff geo --driver default --gamma_1 0.05 --gamma_2 0.05
 constant default intensity: linear problem, checked against the exact discounted solution

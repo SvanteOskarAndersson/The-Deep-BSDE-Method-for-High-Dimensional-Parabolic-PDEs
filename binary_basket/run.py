@@ -385,18 +385,19 @@ if __name__ == "__main__":
                         help="net trained in test")
     parser.add_argument("--driver", choices=["linear", "default"], default="linear",
                         help="BSDE driver: risk free or value dependent default risk")
-    parser.add_argument("--delta", type=float, default=2 / 3, help="recovery fraction (default driver)")
-    parser.add_argument("--gamma_h", type=float, default=0.2, help="intensity for y < v_h (default driver)")
-    parser.add_argument("--gamma_l", type=float, default=0.02, help="intensity for y >= v_l (default driver)")
-    parser.add_argument("--v_h", type=float, default=50.0)
-    parser.add_argument("--v_l", type=float, default=70.0)
+    # default-risk parameters, defaults are taken from Config so they are only set in config.py
+    parser.add_argument("--delta", type=float, default=Config.delta, help="recovery fraction (default driver)")
+    parser.add_argument("--gamma_1", type=float, default=Config.gamma_1, help="intensity for y < v_1 (default driver)")
+    parser.add_argument("--gamma_2", type=float, default=Config.gamma_2, help="intensity for y >= v_2 (default driver)")
+    parser.add_argument("--v_1", type=float, default=Config.v_1, help="lower threshold of the Q ramp")
+    parser.add_argument("--v_2", type=float, default=Config.v_2, help="upper threshold of the Q ramp")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed,
-                 driver=args.driver, delta=args.delta, gamma_h=args.gamma_h, gamma_l=args.gamma_l,
-                 v_h=args.v_h, v_l=args.v_l)
+                 driver=args.driver, delta=args.delta, gamma_1=args.gamma_1, gamma_2=args.gamma_2,
+                 v_1=args.v_1, v_2=args.v_2)
     if "zsteps" in args.parts:
         run_zsteps(cfg, args.net, args.n_iter, args.h, Ns=args.Ns)
 
