@@ -2,6 +2,7 @@ import argparse
 import time
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 import numpy as np
 import torch
 import matplotlib.pyplot as plt
@@ -11,13 +12,41 @@ from config import Config, save_plot, save_json, load_json
 from payoffs import PAYOFFS, geo_exact_t0, geo_mean
 from mc import mc_convergence, plot_mc_convergence
 from nets import Model, VanillaMDBSDE, ExtendedMDBSDE, ShortcutMDBSDE
-from training import train, make_eval_set, make_means, z_paths, z_error
+from training import train, make_eval_set, make_means, z_paths, z_error, eval_loss, V
 from drivers import make_driver
 from reference import reference
 
 
 MERGED = {"D": VanillaMDBSDE, "E": ExtendedMDBSDE, "F": ShortcutMDBSDE}   # D vanilla, E extended, F shortcut
 NET_TYPES = ["A", "B", "C", *MERGED]        # the whole arsenal
+
+HP_DIR = Path(__file__).parent / "hyperparameters"     # random search results, see search.py
+
+
+def default_params(h, M):
+    """the hand-picked hyperparameters, used when no tuned ones are given (width None = d + 10)"""
+    return {"lr_nets": 1e-2, "lr_y0": 1.0, "lr_z0": 1.0, "M": M, "h": h, "width": None}
+
+
+def load_best_params(net, payoff_name, driver, n_iter):
+    """
+    the best hyperparameters of the random search for this net, read from
+    hyperparameters/search_<net>_<payoff>_<driver>_it<n_iter>.json (results are sorted best first)
+    """
+    path = HP_DIR / f"search_{net}_{payoff_name}_{driver}_it{n_iter}.json"
+    if not path.exists():
+        raise FileNotFoundError(f"no random search result for net {net}: {path}\n"
+                                "check --payoff, --driver and --n_iter, they must match the search")
+    return load_json(path)["results"][0]["params"]
+
+
+def build_and_train(cfg, net, payoff, p, n_iter, eval_set=None, eval_every=100):
+    """builds net and trains it with the hyperparameters in p (lr_nets, lr_y0, lr_z0, M, h, width)"""
+    model = build_model(cfg, net, p["h"], payoff, width=p["width"])
+    hist = train(model, cfg, payoff, n_iter=n_iter, M=p["M"],
+                 lr_y0=p["lr_y0"], lr_z0=p["lr_z0"], lr_nets=p["lr_nets"],
+                 eval_set=eval_set, eval_every=eval_every)
+    return model, hist
 
 
 def build_model(cfg, net_type, h, payoff, width = None):
@@ -363,39 +392,46 @@ def run_dt(cfg, net_type, n_iter, h, payoff_name="geo", eval_every=500,
     plt.close(fig)
     return data
 
-def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256):
+def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256, params=None):
     """
     trains each net in net_types and records test loss and R = loss / Var(g) against training time
-    (evaluation time excluded), evaluated every eval_every iterations. Plots loss vs time and
-    R vs time with one curve per net, and saves everything to
-    results/time_<nets>_<payoff>_<driver>_it<n_iter>_M<M>_s<seed>.json
+    (evaluation time excluded) and iterations, evaluated every eval_every iterations. Plots
+    loss vs time, R vs time and loss vs iterations with one curve per net, and saves everything to
+    results/time_<nets>_<payoff>_<driver>_it<n_iter>_<M<M> or tuned>_s<seed>.json
+    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M) for all nets
     """
+    tuned = params is not None
+    if not tuned:
+        params = {net: default_params(h, M) for net in net_types}
     payoff = PAYOFFS[payoff_name]
     eval_set = make_eval_set(cfg)
     results = {}
     for net in net_types:
         torch.manual_seed(cfg.seed)
         np.random.seed(cfg.seed)
-        model = build_model(cfg, net, h, payoff)
-        hist = train(model, cfg, payoff, n_iter=n_iter, M=M, eval_set=eval_set, eval_every=eval_every)
+        model, hist = build_and_train(cfg, net, payoff, params[net], n_iter,
+                                      eval_set=eval_set, eval_every=eval_every)
         results[net] = {'time': hist['train_time'],
                         'loss': hist['test_loss'],
                         'R': hist['loss_var'],
                         'it': hist['z_err_it'],                     # iteration of each point
                         'y0': float(hist['y0'][-1]),
-                        'n_params': sum(p.numel() for p in model.parameters())}
+                        'n_params': sum(p.numel() for p in model.parameters()),
+                        'params': params[net]}
         print(f"{net}: final loss = {hist['test_loss'][-1]:.3f}, final R = {hist['loss_var'][-1]:.4f}, "
               f"train time = {hist['train_time'][-1]:.1f} s")
 
-    # one name for the json and both plots, so runs with different settings don't overwrite each other
-    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_M{M}_s{cfg.seed}"
+    # one name for the json and the plots, so runs with different settings don't overwrite each other
+    tag = "tuned" if tuned else f"M{M}"
+    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_{tag}_s{cfg.seed}"
 
     data = {
         "models": list(net_types),
         "payoff": payoff_name,
         "driver": cfg.driver,                                   # driver parameters are in config
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "h": h, "batch_size": M,
+        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "tuned": tuned,
+                            "per_net": params,                  # lr_nets, lr_y0, lr_z0, M, h, width per net
                             "seed": cfg.seed, "eval_every": eval_every,
                             "eval_paths": len(eval_set["X"])},
         "var": float(hist["var"]),                              # Var(g) on the test paths, same for all nets
@@ -403,16 +439,19 @@ def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256
     }
     print(f"saved {save_json(data, f'time_{suffix}')}")
 
-    # two figures, same layout: test loss vs time and R vs time, one curve per net
-    figures = [("loss", "test loss", "time_loss"),
-               ("R", "R = loss / Var(g)", "time_R")]
-    for key, ylabel, name in figures:
+    # three figures, same layout, one curve per net:
+    # (x key, y key, x label, y label, file name)
+    figures = [("time", "loss", "training time [s]", "test loss", "time_loss"),
+               ("time", "R", "training time [s]", "R = loss / Var(g)", "time_R"),
+               ("it", "loss", "iteration", "test loss", "iter_loss")]
+    setting = "tuned hyperparameters" if tuned else f"M = {M}"
+    for xkey, ykey, xlabel, ylabel, name in figures:
         fig, ax = plt.subplots(figsize=(7, 5))
-        for net, data in results.items():
-            ax.semilogy(data["time"], data[key], "o-", ms=3, label=f"Net {net}")
-        ax.set_xlabel("training time [s]")
+        for net, res in results.items():
+            ax.semilogy(res[xkey], res[ykey], "o-", ms=3, label=f"Net {net}")
+        ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
-        ax.set_title(f"{ylabel} vs training time, {payoff_name}, M = {M}")
+        ax.set_title(f"{ylabel} vs {xlabel.split(' [')[0]}, {payoff_name}, {cfg.driver}, {setting}")
         ax.legend()
         fig.tight_layout()
         save_plot(f"{name}_{suffix}")
@@ -422,74 +461,119 @@ def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256
     return results
 
 
-def run_y0N(cfg, net_types, n_iter, h, payoff_name="geo", Ns=(20, 40, 80, 160), M=256, seeds=(0, 1, 2)):
+def run_y0N(cfg, net_types, n_iter, h, payoff_name="geo", Ns=(20, 40, 80, 160), M=256, seeds=(0, 1, 2),
+            n_test=100_000, params=None):
     """
-    trains each net in net_types for every number of time steps in Ns 
+    trains each net in net_types for every number of time steps in Ns
     and plots the learned Y0 against Nn to shows if Y0 stabilises as the time grid is refined.
     Uses mean over seeds.
-    Y0 of one run is the mean over its last 100 iterations.
+    Y0 of one run is the y0 at the last iteration
     saves to results/y0N_<nets>_<payoff>_<driver>_it<n_iter>_M<M>_seeds<n_seeds>.json
+    also plots R = test loss / Var(g) against N, measured after training on n_test unseen
+    test paths (the same paths for every net and seed), saved as RN_<same suffix>
+    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M) for all nets
     """
+    tuned = params is not None
+    if not tuned:
+        params = {net: default_params(h, M) for net in net_types}
     payoff = PAYOFFS[payoff_name]
     ref = reference(cfg, payoff_name, make_driver(cfg))
-    results = {}
+
+    # one test set per N, built once and shared by every net and seed (n_test paths each)
+    eval_sets, var_N = {}, {}
+    for n in Ns:
+        cfg_n = replace(cfg, N=n)
+        eval_sets[n] = make_eval_set(cfg_n, M=n_test)
+        var_N[n] = V(payoff, eval_sets[n]["X"], cfg_n)    # Var(g) on the test paths
+
+    results_y0, results_R = {}, {}
     for net in net_types:
-        y0_all = []
+        y0_all, R_all = [], []
         for n in Ns:
-            y0_seeds = []
+            y0_seeds, R_seeds = [], []
             for seed in seeds:
                 cfg_n = replace(cfg, N=n, seed=seed)
                 torch.manual_seed(seed)
                 np.random.seed(seed)
-                model = build_model(cfg_n, net, h, payoff)
                 t_start = time.perf_counter()
-                hist = train(model, cfg_n, payoff, n_iter=n_iter, M=M, eval_set=None)
-                y0 = float(hist["y0"][-100:].mean())
+                model, hist = build_and_train(cfg_n, net, payoff, params[net], n_iter)
+                train_s = time.perf_counter() - t_start
+                y0 = float(hist["y0"][-1])
+                R = eval_loss(model, cfg_n, payoff, eval_sets[n]) / var_N[n]
                 y0_seeds.append(y0)
-                print(f"{net}, N = {n:4d}, seed {seed}: Y0 = {y0:.4f}, "
-                      f"train time = {time.perf_counter() - t_start:.1f} s")
+                R_seeds.append(R)
+                print(f"{net}, N = {n:4d}, seed {seed}: Y0 = {y0:.4f}, R = {R:.4f}, "
+                      f"train time = {train_s:.1f} s")
             y0_all.append(y0_seeds)
-        y0_all = np.array(y0_all)
-        results[net] = {"mean": y0_all.mean(axis=1),
-                        "std": y0_all.std(axis=1, ddof=1), # sample std over the seeds
-                        "all": y0_all}
-        print(f"{net}: mean Y0 per N = {np.round(results[net]['mean'], 4)}, "
-              f"std = {np.round(results[net]['std'], 4)}")
+            R_all.append(R_seeds)
+        y0_all, R_all = np.array(y0_all), np.array(R_all)    # shape (len(Ns), len(seeds))
+        results_y0[net] = {"mean": y0_all.mean(axis=1),
+                           "std": y0_all.std(axis=1, ddof=1),     # sample std over the seeds
+                           "all": y0_all}
+        results_R[net] = {"mean": R_all.mean(axis=1),
+                          "std": R_all.std(axis=1, ddof=1),
+                          "all": R_all}
+        print(f"{net}: mean Y0 per N = {np.round(results_y0[net]['mean'], 4)}, "
+              f"std = {np.round(results_y0[net]['std'], 4)}")
+        print(f"{net}: mean R  per N = {np.round(results_R[net]['mean'], 4)}, "
+              f"std = {np.round(results_R[net]['std'], 4)}")
 
-    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_M{M}_seeds{len(seeds)}"
+    tag = "tuned" if tuned else f"M{M}"
+    suffix = f"{''.join(net_types)}_{payoff_name}_{cfg.driver}_it{n_iter}_{tag}_seeds{len(seeds)}"
+    hyperparameters = {"config": asdict(cfg), "n_iter": n_iter, "tuned": tuned,
+                       "per_net": params,                 # lr_nets, lr_y0, lr_z0, M, h, width per net
+                       "seeds": list(seeds)}
 
-    data = {
+    # one json and one plot per quantity
+    data_y0 = {
         "models": list(net_types),
         "payoff": payoff_name,
         "driver": cfg.driver,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "hyperparameters": {"config": asdict(cfg), "n_iter": n_iter, "h": h, "batch_size": M,
-                            "seeds": list(seeds), "y0_average_over_last": 100},
+        "hyperparameters": {**hyperparameters, "y0": "value at last iteration"},
         "Ns": list(Ns),
         "reference": {"y0": ref["y0"], "label": ref["label"]},
-        "results": results,
+        "results": results_y0,
     }
-    print(f"saved {save_json(data, f'y0N_{suffix}')}")
+    data_R = {
+        "models": list(net_types),
+        "payoff": payoff_name,
+        "driver": cfg.driver,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "hyperparameters": {**hyperparameters, "R": "test loss / Var(g) after training",
+                            "test_paths": n_test},
+        "Ns": list(Ns),
+        "var": [var_N[n] for n in Ns],                    # Var(g) on the test paths for each N
+        "results": results_R,
+    }
+    print(f"saved {save_json(data_y0, f'y0N_{suffix}')}")
+    print(f"saved {save_json(data_R, f'RN_{suffix}')}")
 
-    fig, ax = plt.subplots(figsize=(7, 5))
-    for net, res in results.items():
-        ax.errorbar(Ns, res["mean"], yerr=res["std"], fmt="o-", ms=4, capsize=3, label=f"Net {net}")
-    if ref["y0"] is not None:
-        ax.axhline(ref["y0"], color="k", ls="--", lw=1, label=f"reference ({ref['label']})")
-    ax.set_xscale("log", base=2)
-    ax.set_xticks(Ns)
-    ax.set_xticklabels([str(n) for n in Ns])
-    ax.set_xlabel("number of time steps N")
-    ax.set_ylabel("Y0 (mean $\\pm$ std over seeds)")
-    ax.set_title(f"Y0 vs number of time steps, {payoff_name}, {cfg.driver}, "
-                 f"{n_iter} iterations, {len(seeds)} seeds")
-    ax.legend()
-    fig.tight_layout()
-    save_plot(f"y0N_{suffix}")
-    plt.show()
-    plt.close(fig)
+    plots = [(results_y0, "Y0 (mean $\\pm$ std over seeds)", "Y0", "y0N", False),
+             (results_R, "R = loss / Var(g) (mean $\\pm$ std over seeds)", "R", "RN", True)]
+    for results, ylabel, quantity, name, logy in plots:
+        fig, ax = plt.subplots(figsize=(7, 5))
+        for net, res in results.items():
+            ax.errorbar(Ns, res["mean"], yerr=res["std"], fmt="o-", ms=4, capsize=3, label=f"Net {net}")
+        if quantity == "Y0" and ref["y0"] is not None:
+            ax.axhline(ref["y0"], color="k", ls="--", lw=1, label=f"reference ({ref['label']})")
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(Ns)
+        ax.set_xticklabels([str(n) for n in Ns])
+        if logy:
+            ax.set_yscale("log")
+        ax.set_xlabel("number of time steps N")
+        ax.set_ylabel(ylabel)
+        setting = ", tuned" if tuned else ""
+        ax.set_title(f"{quantity} vs number of time steps, {payoff_name}, {cfg.driver}, "
+                     f"{n_iter} iterations, {len(seeds)} seeds{setting}")
+        ax.legend()
+        fig.tight_layout()
+        save_plot(f"{name}_{suffix}")
+        plt.show()
+        plt.close(fig)
 
-    return data
+    return data_y0, data_R
 
 
 if __name__ == "__main__":
@@ -519,23 +603,41 @@ if __name__ == "__main__":
     parser.add_argument("--gamma_2", type=float, default=Config.gamma_2, help="intensity for y >= v_2 (default driver)")
     parser.add_argument("--v_1", type=float, default=Config.v_1, help="lower threshold of the Q ramp")
     parser.add_argument("--v_2", type=float, default=Config.v_2, help="upper threshold of the Q ramp")
+    # where to train: the NVIDIA GPU if there is one (e.g. on Kaggle), else the cpu
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"],
+                        default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--tuned", action="store_true",
+                        help="time and y0N use each net's best random search hyperparameters from "
+                             "hyperparameters/search_<net>_<payoff>_<driver>_it<n_iter>.json "
+                             "(then --h and --M are ignored)")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     cfg = Config(d=args.d, K=args.K, N=args.N, seed=args.seed,
                  driver=args.driver, delta=args.delta, gamma_1=args.gamma_1, gamma_2=args.gamma_2,
-                 v_1=args.v_1, v_2=args.v_2)
+                 v_1=args.v_1, v_2=args.v_2, device=args.device)
+    print(f"device: {cfg.device}")
+
+    # tuned hyperparameters per net for time and y0N, loaded before any training so a missing file fails fast
+    params = None
+    if args.tuned and ("time" in args.parts or "y0N" in args.parts):
+        params = {net: load_best_params(net, args.payoff, args.driver, args.n_iter) for net in args.nets}
+        for net, p in params.items():
+            print(f"tuned {net}: {p}")
+
     if "zsteps" in args.parts:
         run_zsteps(cfg, args.net, args.n_iter, args.h, Ns=args.Ns)
 
     if "time" in args.parts:
-        run_time(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, M=args.M, eval_every=100)
+        run_time(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, M=args.M, eval_every=100,
+                 params=params)
 
     if "y0N" in args.parts:
         Ns = [args.N * 2 ** k for k in range(4)]       # N, 2N, 4N, 8N
         seeds = [args.seed + j for j in range(args.n_seeds)]   # --seed, --seed + 1, ...
-        run_y0N(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, Ns=Ns, M=args.M, seeds=seeds)
+        run_y0N(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, Ns=Ns, M=args.M, seeds=seeds,
+                params=params)
     
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
