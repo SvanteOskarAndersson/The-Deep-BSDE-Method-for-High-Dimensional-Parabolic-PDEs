@@ -23,21 +23,26 @@ NET_TYPES = ["A", "B", "C", *MERGED]        # the whole arsenal
 HP_DIR = Path(__file__).parent / "hyperparameters"     # random search results, see search.py
 
 
-def default_params(h, M):
-    """the hand-picked hyperparameters, used when no tuned ones are given (width None = d + 10)"""
-    return {"lr_nets": 1e-2, "lr_y0": 1.0, "lr_z0": 1.0, "M": M, "h": h, "width": None}
+def default_params(h, M, lr_nets=1e-2, lr_y0=1.0, lr_z0=1.0, width=None):
+    """
+    one set of hyperparameters shared by all nets, used when no tuned ones are given.
+    defaults are the hand-picked values, set them with --lr_nets --lr_y0 --lr_z0 --width (width None = d + 10)
+    """
+    return {"lr_nets": lr_nets, "lr_y0": lr_y0, "lr_z0": lr_z0, "M": M, "h": h, "width": width}
 
 
 def load_best_params(net, payoff_name, driver, n_iter):
     """
     the best hyperparameters of the random search for this net, read from
-    hyperparameters/search_<net>_<payoff>_<driver>_it<n_iter>.json (results are sorted best first)
+    hyperparameters/tuned_<net>_<payoff>_<driver>_it<n_iter>.json, which holds {"net": ..., "params": {...}}.
+    A full search output from results/ (results sorted best first) also works if copied in as is.
     """
-    path = HP_DIR / f"search_{net}_{payoff_name}_{driver}_it{n_iter}.json"
+    path = HP_DIR / f"tuned_{net}_{payoff_name}_{driver}_it{n_iter}.json"
     if not path.exists():
         raise FileNotFoundError(f"no random search result for net {net}: {path}\n"
                                 "check --payoff, --driver and --n_iter, they must match the search")
-    return load_json(path)["results"][0]["params"]
+    data = load_json(path)
+    return data["params"] if "params" in data else data["results"][0]["params"]
 
 
 def build_and_train(cfg, net, payoff, p, n_iter, eval_set=None, eval_every=100):
@@ -392,17 +397,18 @@ def run_dt(cfg, net_type, n_iter, h, payoff_name="geo", eval_every=500,
     plt.close(fig)
     return data
 
-def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256, params=None):
+def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256, params=None,
+             lr_nets=1e-2, lr_y0=1.0, lr_z0=1.0, width=None):
     """
     trains each net in net_types and records test loss and R = loss / Var(g) against training time
     (evaluation time excluded) and iterations, evaluated every eval_every iterations. Plots
     loss vs time, R vs time and loss vs iterations with one curve per net, and saves everything to
     results/time_<nets>_<payoff>_<driver>_it<n_iter>_<M<M> or tuned>_s<seed>.json
-    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M) for all nets
+    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M, lr_nets, lr_y0, lr_z0, width) for all nets
     """
     tuned = params is not None
     if not tuned:
-        params = {net: default_params(h, M) for net in net_types}
+        params = {net: default_params(h, M, lr_nets, lr_y0, lr_z0, width) for net in net_types}
     payoff = PAYOFFS[payoff_name]
     eval_set = make_eval_set(cfg)
     results = {}
@@ -462,6 +468,7 @@ def run_time(cfg, net_types, n_iter, h, payoff_name="geo", eval_every=100, M=256
 
 
 def run_y0N(cfg, net_types, n_iter, h, payoff_name="geo", Ns=(20, 40, 80, 160), M=256, seeds=(0, 1, 2),
+            lr_nets=1e-2, lr_y0=1.0, lr_z0=1.0, width=None,
             n_test=100_000, params=None):
     """
     trains each net in net_types for every number of time steps in Ns
@@ -471,11 +478,11 @@ def run_y0N(cfg, net_types, n_iter, h, payoff_name="geo", Ns=(20, 40, 80, 160), 
     saves to results/y0N_<nets>_<payoff>_<driver>_it<n_iter>_M<M>_seeds<n_seeds>.json
     also plots R = test loss / Var(g) against N, measured after training on n_test unseen
     test paths (the same paths for every net and seed), saved as RN_<same suffix>
-    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M) for all nets
+    params: dict net -> hyperparameters (from load_best_params), None = default_params(h, M, lr_nets, lr_y0, lr_z0, width) for all nets
     """
     tuned = params is not None
     if not tuned:
-        params = {net: default_params(h, M) for net in net_types}
+        params = {net: default_params(h, M, lr_nets, lr_y0, lr_z0, width) for net in net_types}
     payoff = PAYOFFS[payoff_name]
     ref = reference(cfg, payoff_name, make_driver(cfg))
 
@@ -608,8 +615,13 @@ if __name__ == "__main__":
                         default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--tuned", action="store_true",
                         help="time and y0N use each net's best random search hyperparameters from "
-                             "hyperparameters/search_<net>_<payoff>_<driver>_it<n_iter>.json "
-                             "(then --h and --M are ignored)")
+                             "hyperparameters/tuned_<net>_<payoff>_<driver>_it<n_iter>.json "
+                             "(then --h, --M, --lr_nets, --lr_y0, --lr_z0 and --width are ignored)")
+    # one shared set of hyperparameters for all nets in time and y0N when --tuned is not given
+    parser.add_argument("--lr_nets", type=float, default=1e-2, help="learning rate of the Z-nets (time, y0N)")
+    parser.add_argument("--lr_y0", type=float, default=1.0, help="learning rate of Y0 (time, y0N)")
+    parser.add_argument("--lr_z0", type=float, default=1.0, help="learning rate of Z0 (time, y0N)")
+    parser.add_argument("--width", type=int, default=None, help="hidden layer width, default d + 10 (time, y0N)")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -621,6 +633,7 @@ if __name__ == "__main__":
 
     # tuned hyperparameters per net for time and y0N, loaded before any training so a missing file fails fast
     params = None
+    shared = {"lr_nets": args.lr_nets, "lr_y0": args.lr_y0, "lr_z0": args.lr_z0, "width": args.width}
     if args.tuned and ("time" in args.parts or "y0N" in args.parts):
         params = {net: load_best_params(net, args.payoff, args.driver, args.n_iter) for net in args.nets}
         for net, p in params.items():
@@ -631,13 +644,13 @@ if __name__ == "__main__":
 
     if "time" in args.parts:
         run_time(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, M=args.M, eval_every=100,
-                 params=params)
+                 params=params, **shared)
 
     if "y0N" in args.parts:
         Ns = [args.N * 2 ** k for k in range(4)]       # N, 2N, 4N, 8N
         seeds = [args.seed + j for j in range(args.n_seeds)]   # --seed, --seed + 1, ...
         run_y0N(cfg, args.nets, args.n_iter, args.h, payoff_name=args.payoff, Ns=Ns, M=args.M, seeds=seeds,
-                params=params)
+                params=params, **shared)
     
     if "overview" in args.parts:
         run_overview(cfg, args.n_iter, args.h, net_types=args.nets)
